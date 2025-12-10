@@ -6,7 +6,8 @@ from tqdm import tqdm
 from framework.LayerConfig import LayerConfig
 from framework.RequesstManager import RequestManager, WorkflowTemplate
 from framework.Simulation import ServerlessSimulator
-from framework.SimulatorHistory import history, SimulatorHistoryPlotter
+from framework.SimulatorHistory import history
+from framework.SimulatorHistoryPlotter import SimulatorHistoryPlotter
 from framework.Task import Task
 
 
@@ -61,7 +62,7 @@ def start_simulation():
 
     simulation_time = 60 * 60  # 65
 
-    requests = 2000
+    requests = 200
     interval = simulation_time / requests
     # interval = 1 / 5
 
@@ -74,7 +75,7 @@ def start_simulation():
             instanced_based_cost_cost_memory_gb_per_sec=0.00000200, request_based_cost_cpu_per_sec=0.00002400,
             request_based_cost_cost_memory_gb_per_sec=0.00000250, cost_per_million_request=0.40, ))
     serverlessSimulator.add_layer(
-        LayerConfig(name="satellite", idle_timeout=5, max_instances=1, compute_time_multiplier=2, cold_start_time=1,
+        LayerConfig(name="satellite", idle_timeout=5, max_instances=3, compute_time_multiplier=2, cold_start_time=1,
             layer_transfer_to_info={"groundstation": {"bandwidth": 1000, "base_latency": 0.1}}, memory_gb=4, vcpu=2,
             instance_based_cost_cpu_per_sec=0.0018, instanced_based_cost_cost_memory_gb_per_sec=0.000200,
             request_based_cost_cpu_per_sec=0.002400, request_based_cost_cost_memory_gb_per_sec=0.000250,
@@ -109,24 +110,24 @@ def start_simulation():
     groundstation = serverlessSimulator.get_layer("groundstation")
     edge = serverlessSimulator.get_layer("edge")
     cloud = serverlessSimulator.get_layer("cloud")
-    tasks = [Task(name="video_capture", input_mb=0, output_mb=3000, base_compute_time=0, max_retries=3, retry_delay=2,
+    tasks = [Task(name="video_capture", data_mb=0, base_compute_time=0, max_retries=3, retry_delay=2,
                   preferred_layer=drone, latest_layer=drone, placement_mode="exact"),
-             Task(name="video_compress", input_mb=3000, output_mb=500, base_compute_time=60, max_retries=3,
+             Task(name="video_compress", data_mb=3000, base_compute_time=60, max_retries=3,
                   retry_delay=2, preferred_layer=satellite, latest_layer=satellite, placement_mode="exact"),
-             Task(name="preprocess", input_mb=500, output_mb=10, base_compute_time=5, max_retries=3, retry_delay=2,
+             Task(name="preprocess", data_mb=500, base_compute_time=5, max_retries=3, retry_delay=2,
                   preferred_layer=groundstation, latest_layer=groundstation, placement_mode="exact"),
-             Task(name="compress", input_mb=10, output_mb=5, base_compute_time=20, max_retries=3, retry_delay=2,
+             Task(name="compress", data_mb=10, base_compute_time=20, max_retries=3, retry_delay=2,
                   preferred_layer=edge, latest_layer=edge, placement_mode="exact"),
-             Task(name="compute", input_mb=5, output_mb=0, base_compute_time=10, max_retries=3, retry_delay=2,
+             Task(name="compute", data_mb=5, base_compute_time=10, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact")]
 
     request_manager = RequestManager(serverlessSimulator,
                                      WorkflowTemplate(name="img_proc", sim=serverlessSimulator, tasks=tasks,
                                          start_layer=drone))
 
-    tasks2 = [Task(name="busy_task1", input_mb=0, output_mb=0, base_compute_time=2, max_retries=3, retry_delay=2,
+    tasks2 = [Task(name="busy_task1", data_mb=0, base_compute_time=2, max_retries=3, retry_delay=2,
                    preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-              Task(name="busy_task2", input_mb=0, output_mb=0, base_compute_time=2, max_retries=3, retry_delay=2,
+              Task(name="busy_task2", data_mb=0, base_compute_time=2, max_retries=3, retry_delay=2,
                    preferred_layer=cloud, latest_layer=cloud, placement_mode="exact")]
 
     request_manager2 = RequestManager(serverlessSimulator,
@@ -145,21 +146,25 @@ def start_simulation():
 
 
     plotter = SimulatorHistoryPlotter(history)
-    plotter.calc_metrics()
+    metrics = plotter.metrics
     plotter.print_stats()
     dataframe = plotter.to_dataframe()
-    df_csv = dataframe.to_csv("simulation_results.csv", index=False)
-    print("Dataframe saved to simulation_results.csv")
+    #df_csv = dataframe.to_csv("simulation_results.csv", index=False)
+    #print("Dataframe saved to simulation_results.csv")
 
+
+    #plotter.plot_cumulative_events(event_type=SimulatorHistory.TASK_COMPLETED)
+    #plotter.plot_cumulative_events(event_type=SimulatorHistory.INSTANCE_COLD_START)
+    #plotter.plot_events_over_time(layer="edge")
 
     plotter.plot_event_counts_by_layer()
     plotter.plot_events_over_time()
     plotter.plot_events_over_time_by_layer()
     plotter.plot_cumulative_events()
-    #plotter.plot_cumulative_events(event_type=SimulatorHistory.TASK_COMPLETED)
 
-    #print(plotter._to_dataframe())
-    #
-    #plotter.plot_cumulative_events(event_type=SimulatorHistory.INSTANCE_COLD_START)
+    plotter.plot_user_relevant_events()
+    plotter.plot_metrics_dashboard()
+    plotter.plot_latency_metrics()
 
-    # plotter.plot_events_over_time(layer="EDGE")
+
+    return end - start

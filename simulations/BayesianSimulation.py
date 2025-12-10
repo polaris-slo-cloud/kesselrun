@@ -6,10 +6,12 @@ import pandas as pd
 import seaborn as sns
 from bayes_opt import BayesianOptimization
 
+from framework.EventType import EventType
 from framework.LayerConfig import LayerConfig
 from framework.RequesstManager import RequestManager, WorkflowTemplate
 from framework.Simulation import ServerlessSimulator
-from framework.SimulatorHistory import SimulatorHistoryPlotter, history, SimulatorHistory
+from framework.SimulatorHistory import history, SimulatorHistory
+from framework.SimulatorHistoryPlotter import SimulatorHistoryPlotter
 from framework.Task import Task
 
 movable_tasks = [("preprocess", ["satellite", "groundstation", "edge", "cloud"]),
@@ -21,7 +23,7 @@ layer_order_lookup = {v: k for k, v in layer_order.items()}
 task_allowed_layers = [[layer_order[n] for n in allowed] for _, allowed in movable_tasks]
 all_combinations = [(t0, t1, t2) for t0, t1, t2 in itertools.product(*task_allowed_layers) if t0 <= t1 <= t2]
 
-sim_runs_data = [{}]
+sim_runs_data = []
 normalize_baseline = {}
 
 
@@ -65,26 +67,26 @@ def run_bayesian_sim(sat_idle, sat_max, gs_idle, gs_max, edge_idle, edge_max, ta
 
     serverlessSimulator.add_layer(
         LayerConfig(name="drone", idle_timeout=0, max_instances=float('inf'), compute_time_multiplier=1,
-                    cold_start_time=0, layer_transfer_to_info={"satellite": {"bandwidth": 1000, "base_latency": 0.1}},
+                    cold_start_time=0, layer_transfer_to_info={"satellite": {"bandwidth": 300, "base_latency": 0.05}},
                     memory_gb=4, vcpu=2, instance_based_cost_cpu_per_sec=0.000018,
                     instanced_based_cost_cost_memory_gb_per_sec=0.00000200, request_based_cost_cpu_per_sec=0.00002400,
                     request_based_cost_cost_memory_gb_per_sec=0.00000250, cost_per_million_request=0.40, ))
     serverlessSimulator.add_layer(
         LayerConfig(name="satellite", idle_timeout=sat_idle, max_instances=sat_max, compute_time_multiplier=2,
                     cold_start_time=1,
-                    layer_transfer_to_info={"groundstation": {"bandwidth": 1000, "base_latency": 0.1}}, memory_gb=4,
+                    layer_transfer_to_info={"groundstation": {"bandwidth": 300, "base_latency": 0.05}}, memory_gb=4,
                     vcpu=2, instance_based_cost_cpu_per_sec=0.0018,
                     instanced_based_cost_cost_memory_gb_per_sec=0.000200, request_based_cost_cpu_per_sec=0.002400,
                     request_based_cost_cost_memory_gb_per_sec=0.000250, cost_per_million_request=40, ))
     serverlessSimulator.add_layer(
         LayerConfig(name="groundstation", idle_timeout=gs_idle, max_instances=gs_max, compute_time_multiplier=1.5,
-                    cold_start_time=0.1, layer_transfer_to_info={"edge": {"bandwidth": 100, "base_latency": 0.2}},
+                    cold_start_time=0.1, layer_transfer_to_info={"edge": {"bandwidth": 100, "base_latency": 0.02}},
                     memory_gb=4, vcpu=2, instance_based_cost_cpu_per_sec=0.000018,
                     instanced_based_cost_cost_memory_gb_per_sec=0.00000200, request_based_cost_cpu_per_sec=0.00002400,
                     request_based_cost_cost_memory_gb_per_sec=0.00000250, cost_per_million_request=0.40, ))
     serverlessSimulator.add_layer(
         LayerConfig(name="edge", idle_timeout=edge_idle, max_instances=edge_max, compute_time_multiplier=1,
-                    cold_start_time=0.05, layer_transfer_to_info={"cloud": {"bandwidth": 250, "base_latency": 0.5}},
+                    cold_start_time=0.05, layer_transfer_to_info={"cloud": {"bandwidth": 100, "base_latency": 0.02}},
                     memory_gb=4, vcpu=2, instance_based_cost_cpu_per_sec=0.000018,
                     instanced_based_cost_cost_memory_gb_per_sec=0.0000200, request_based_cost_cpu_per_sec=0.0002400,
                     request_based_cost_cost_memory_gb_per_sec=0.0000250, cost_per_million_request=4.0, ))
@@ -106,71 +108,80 @@ def run_bayesian_sim(sat_idle, sat_max, gs_idle, gs_max, edge_idle, edge_max, ta
     task_2_layer = serverlessSimulator.get_layer(task_2)
 
     # firstt wo task are fixed
-    tasks = [Task(name="video_capture", input_mb=0, output_mb=3000, base_compute_time=0, max_retries=3, retry_delay=2,
+    tasks = [Task(name="video_capture", data_mb=0, base_compute_time=0, max_retries=3, retry_delay=2,
                   preferred_layer=drone, latest_layer=drone, placement_mode="exact"),
-             Task(name="video_compress", input_mb=3000, output_mb=1000, base_compute_time=60, max_retries=3,
-                  retry_delay=2, preferred_layer=satellite, latest_layer=satellite, placement_mode="exact"),
-             Task(name="preprocess", input_mb=5000, output_mb=10, base_compute_time=5, max_retries=3, retry_delay=2,
+             Task(name="video_compress", data_mb=3000, base_compute_time=60, max_retries=3, retry_delay=2,
+                  preferred_layer=satellite, latest_layer=satellite, placement_mode="exact"),
+             Task(name="preprocess", data_mb=5000, base_compute_time=5, max_retries=3, retry_delay=2,
                   preferred_layer=task_0_layer, latest_layer=task_0_layer, placement_mode="exact"),
-             Task(name="compress", input_mb=10, output_mb=5, base_compute_time=20, max_retries=3, retry_delay=2,
+             Task(name="compress", data_mb=10, base_compute_time=20, max_retries=3, retry_delay=2,
                   preferred_layer=task_1_layer, latest_layer=task_1_layer, placement_mode="exact"),
-             Task(name="compute", input_mb=5, output_mb=0, base_compute_time=10, max_retries=3, retry_delay=2,
+             Task(name="compute", data_mb=5, base_compute_time=10, max_retries=3, retry_delay=2,
                   preferred_layer=task_2_layer, latest_layer=task_2_layer, placement_mode="exact")]
 
     penalties = 0.0
     # large data task should be handled before cloud
-    # if task_0_layer_name == "cloud":
-    #     penalties += 0.05
+    if task_0 == "cloud":
+        penalties += 0.25#pass
 
     request_manager = RequestManager(serverlessSimulator,
                                      WorkflowTemplate(name="img_proc", sim=serverlessSimulator, tasks=tasks,
                                                       start_layer=drone))
 
-    request_manager.start_generating_requests(interval, pattern='uniform')
+    request_manager.start_generating_requests(interval, pattern='exponential')
     serverlessSimulator.run()
 
     plotter = SimulatorHistoryPlotter(history)
-    plotter.calc_metrics()
+    metrics = plotter.metrics
     # plotter.print_stats()
 
-    total_cost = sum(plotter.metrics_calculated["instance_based_cost"].values())
-    drop_rate = plotter.metrics_calculated["workflow_drop_rate"]
-    cold_start_ratio = plotter.metrics_calculated["cold_start_ratio"]
-    average_workflow_completion_time = plotter.metrics_calculated["average_workflow_completion_time"]
+    total_cost = metrics.total_instance_based_cost
+    drop_rate = metrics.workflow.drop_rate
+    cold_start_ratio = metrics.instance.cold_start_ratio
+    average_workflow_completion_time = metrics.workflow.average_completion_time
 
     normalized_total_cost = normalize("total_cost", total_cost)
     normalized_average_workflow_completion_time = normalize("average_workflow_completion_time",
                                                             average_workflow_completion_time)
 
-    weight_cost, weight_average_workflows_completed, weight_dropped_workflows, weight_ratio_coldstarts = 0.25, 0.25, 0.25, 0.25
+    weight_cost, weight_average_workflows_completed, weight_dropped_workflows, weight_ratio_coldstarts = 1, 1, 1, 0
     score = (
             weight_cost * normalized_total_cost + weight_average_workflows_completed * normalized_average_workflow_completion_time + weight_dropped_workflows * drop_rate + weight_ratio_coldstarts * cold_start_ratio + penalties)
 
-    sim_runs_data.append(
-        {"cost": normalized_total_cost, "workflow_completion_time": normalized_average_workflow_completion_time,
-         "dropped_workflows_ratio": drop_rate, "coldstart_ratio": cold_start_ratio, "penalties": penalties, "score": -score})
+    sim_run = {"cost": normalized_total_cost, "workflow_completion_time": normalized_average_workflow_completion_time,
+         "dropped_workflows_ratio": drop_rate, "coldstart_ratio": cold_start_ratio, "penalties": penalties, "score": -score}
+    sim_runs_data.append(sim_run)
 
     end = time.time()
     print(f"Simulation for bayesian iteration took {end - start:.2f} seconds to run. ")
-
+    print(sim_run)
     return -score
 
 
 def start_bayesian():
     history.reset()
+
+    # base run for normalization
+    run_bayesian_sim(sat_idle=10, gs_idle=10, edge_idle=10, sat_max=10, gs_max=10,
+                 edge_max=10, task_placement_combination=1)
+
+
+
     pbounds = {"sat_idle": (1, 150), "sat_max": (1, 5), "gs_idle": (10, 150), "gs_max": (1, 5), "edge_idle": (1, 150),
-               "edge_max": (1, 5), "task_placement_combination": (0, len(all_combinations)-1) }
+               "edge_max": (1, 5), "task_placement_combination": (0, len(all_combinations)-1), }
     optimizer = BayesianOptimization(f=run_bayesian_sim, pbounds=pbounds, random_state=1, verbose=2)
     optimizer.maximize(init_points=15, n_iter=50)
 
-    print(sim_runs_data)
 
     run_bayesian_sim(**optimizer.max['params'])
 
     plotter = SimulatorHistoryPlotter(history)
-    plotter.calc_metrics()
+    metrics = plotter.metrics
     plotter.print_stats()
-    print("Best:", optimizer.max)
+    print(f" simulation run data results with score: {sim_runs_data}")
+    print(f" Best run score: {optimizer.max['target']}")
+    print(f"Best simulation run: {sim_runs_data[-1]}")
+    print("Best run pbounds:", optimizer.max)
     print("Best task placement combination:",
           all_combinations[round(optimizer.max['params']['task_placement_combination'])])
     print("Best task placement combination (layer names):",
@@ -179,31 +190,27 @@ def start_bayesian():
     plotter.plot_events_over_time_by_layer()
     plotter.plot_event_counts_by_layer()
     plotter.plot_cumulative_events()
-    plotter.plot_instance_cold_start_by_layer()
-    plotter.plot_cumulative_events(event_type=SimulatorHistory.TASK_COMPLETED)
+    plotter.plot_cumulative_events(event_type=[EventType.WORKFLOW_BEGIN, EventType.WORKFLOW_COMPLETED,
+                                            EventType.WORKFLOW_DROPPED_TASK_HAS_MAX_RETRIES])
+    plotter.plot_cumulative_events(event_type=[EventType.TASK_STARTED, EventType.TASK_COMPLETED, EventType.TASK_FAILED])
 
     df = pd.DataFrame([{**res["params"], "target": res["target"]} for res in optimizer.res])
 
     sns.pairplot(df, vars=list(pbounds.keys()), hue="target", palette="viridis")
     plt.show()
 
-    # sns.heatmap(df.pivot_table(index="sat_idle", columns="gs_idle", values="target"),cmap="viridis")
-    # plt.show()
 
     df = pd.DataFrame(sim_runs_data)
     sns.pairplot(df, vars=[k for k in sim_runs_data[1].keys() if k != "score"], hue="score", palette="viridis")
-
-    plt.figure(figsize=(12, 6))
-    df_sorted = df.sort_values("cost")
-    pareto_front = (df_sorted.loc[df_sorted["workflow_completion_time"].cummin().diff().ne(0)])
-    sns.scatterplot(data=df, x="cost", y="workflow_completion_time", hue="score", palette="viridis", alpha=0.7)
-
-    sns.lineplot(data=pareto_front, x="cost", y="workflow_completion_time", color="red", linewidth=2, marker="o",
-                 label="Pareto Front")
-
-    plt.title("Pareto Front: Cost vs Workflow Completion Time")
     plt.show()
+
+    plotter.plot_bayesian_optimization(optimizer.res, sim_runs_data)
+    plotter.plot_pareto_plots(sim_runs_data)
+    plotter.plot_user_relevant_events()
+    plotter.plot_latency_metrics()
+    plotter.plot_metrics_dashboard()
 
     dataframe = plotter.to_dataframe()
     df_csv = dataframe.to_csv("simulation_results_bayesian.csv", index=False)
+
     return optimizer

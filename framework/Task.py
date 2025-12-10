@@ -1,19 +1,17 @@
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
+from framework.EventType import EventType
 from framework.Layer import Layer
 from framework.SimulatorHistory import history, SimulatorHistory
 
-LAYER_ORDER = ["drone", "satellite", "groundstation", "edge", "cloud"]
-LAYER_INDEX = {layer: i for i, layer in enumerate(LAYER_ORDER)}
 
 
 @dataclass(slots=True, eq=False, repr=False)
 class Task:
     # static configuration
     name: str
-    input_mb: float
-    output_mb: float
+    data_mb: float
     base_compute_time: float
     max_retries: int
     retry_delay: float
@@ -33,8 +31,7 @@ class Task:
         # only clone static configuration, not runtime state
         return Task(
             name=self.name,
-            input_mb=self.input_mb,
-            output_mb=self.output_mb,
+            data_mb=self.data_mb,
             base_compute_time=self.base_compute_time,
             max_retries=self.max_retries,
             retry_delay=self.retry_delay,
@@ -52,7 +49,7 @@ class Task:
         if self.start_time is not None:
             raise Exception('Task already started')
         self.start_time = self.workflow.sim.current_time
-        history.log(self.workflow.sim.current_time, self.workflow.current_layer.name, SimulatorHistory.TASK_STARTED,
+        history.log(self.workflow.sim.current_time, self.workflow.current_layer.name, EventType.TASK_STARTED,
                     workflow_id=self.workflow.name, task_id=self.name)
 
     def complete(self) -> bool:

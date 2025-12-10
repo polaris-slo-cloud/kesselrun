@@ -1,6 +1,7 @@
 from collections import OrderedDict
 from typing import TYPE_CHECKING
 
+from framework.EventType import EventType
 from framework.Instance import Instance
 from framework.LayerConfig import LayerConfig
 from framework.SimulatorHistory import history, SimulatorHistory
@@ -32,9 +33,9 @@ class Layer:
         return next(iter(self.warm_instances), None)
 
     def create_new_cold_instance(self, req: Workflow):
-        history.log(time=self.sim.current_time, layer=self.config.name, event_type=SimulatorHistory.INSTANCE_CREATED,
+        history.log(time=self.sim.current_time, layer=self.config.name, event_type=EventType.INSTANCE_CREATED,
                     workflow_id=req.name, task_id=req.current_task.name, )
-        history.log(self.sim.current_time, self.config.name, SimulatorHistory.INSTANCES_COUNT,
+        history.log(self.sim.current_time, self.config.name, EventType.INSTANCES_COUNT,
                     value=len(self.instances) + 1)
 
         instance = Instance(self.sim, self, self.config, f"{self.config.name}_instance_{self.instances_created_count}",
@@ -43,5 +44,5 @@ class Layer:
         self.instances_created_count += 1
         self.instances.append(instance)
 
-        history.log(time=self.sim.current_time, layer=self.config.name, event_type=SimulatorHistory.TASK_ASSIGNED,
+        history.log(time=self.sim.current_time, layer=self.config.name, event_type=EventType.TASK_ASSIGNED,
                     workflow_id=req.name, task_id=req.current_task.name, instance_id=instance.name)

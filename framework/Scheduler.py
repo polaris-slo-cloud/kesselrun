@@ -1,3 +1,4 @@
+from framework.EventType import EventType
 from framework.Layer import Layer
 from framework.SimulatorHistory import history, SimulatorHistory
 from framework.Task import Task
@@ -19,8 +20,8 @@ class Scheduler():
         layer_transfer_info = from_layer.config.layer_transfer_to_info.get(to_layer.name)
         if layer_transfer_info is None:
             raise Exception("no layer transfer info")
-        delay_bandwidth = current_task.input_mb / layer_transfer_info["bandwidth"]
-        return layer_transfer_info["base_latency"] + delay_bandwidth, current_task.input_mb
+        delay_bandwidth = current_task.data_mb / layer_transfer_info["bandwidth"]
+        return layer_transfer_info["base_latency"] + delay_bandwidth, current_task.data_mb
 
     def total_transfer_bandwidth(self, current_task: Task, current_layer: Layer, target_layer: Layer) -> tuple[
         float, float]:
@@ -42,7 +43,7 @@ class Scheduler():
     def handle_workflow_start(self, workflow: Workflow):
         self.sim.log(
             f"REQUEST: New workflow '{workflow.name}' arrives in layer '{workflow.current_layer.name}' at time {self.sim.current_time:.2f}")
-        history.log(self.sim.current_time, workflow.current_layer.name, SimulatorHistory.WORKFLOW_BEGIN,
+        history.log(self.sim.current_time, workflow.current_layer.name, EventType.WORKFLOW_BEGIN,
                     workflow_id=workflow.name, task_id=workflow.current_task.name)
         current_task = workflow.current_task
         if current_task is None:
@@ -79,7 +80,7 @@ class Scheduler():
             self.sim.log(
                 f"TRANSFER: '{workflow.name}:{current_task.name}' transfer '{current_layer.name}' -> '{next_layer.name}' with (latency={latency:.2f}s, data_size={mb:.2f}mb)  ")
             history.log(time=self.sim.current_time, layer=current_layer.name,
-                        event_type=SimulatorHistory.WORKFLOW_START_TRANSFER_DATA, workflow_id=workflow.name,
+                        event_type=EventType.WORKFLOW_START_TRANSFER_DATA, workflow_id=workflow.name,
                         duration=latency, value=mb)
             workflow.current_layer = current_layer.next_layer
             self.sim.schedule(latency, lambda: self.transfer(workflow, target_layer),
@@ -89,7 +90,7 @@ class Scheduler():
             self.sim.log(
                 f"TRANSFER: '{workflow.name}:{current_task.name}' transfer '{current_layer.name}' -> '{target_layer.name}' with (latency={latency:.2f}s, data_size={mb:.2f}mb)  ")
             history.log(time=self.sim.current_time, layer=current_layer.name,
-                        event_type=SimulatorHistory.WORKFLOW_START_TRANSFER_DATA, workflow_id=workflow.name,
+                        event_type=EventType.WORKFLOW_START_TRANSFER_DATA, workflow_id=workflow.name,
                         duration=latency, value=mb)
             workflow.current_layer = target_layer
 
@@ -104,7 +105,7 @@ class Scheduler():
             self.sim.log(
                 f"WORKFLOW: '{workflow.name}' has no more tasks to process. Ending workflow (completed in {workflow.end_time - workflow.start_time} seconds).")
             history.log(time=self.sim.current_time, layer=current_layer.name,
-                        event_type=SimulatorHistory.WORKFLOW_COMPLETED, workflow_id=workflow.name,
+                        event_type=EventType.WORKFLOW_COMPLETED, workflow_id=workflow.name,
                         duration=workflow.end_time - workflow.start_time)
             return
 
@@ -131,12 +132,12 @@ class Scheduler():
                         f"EVENT: Workflow '{workflow.name}' failed after {current_task.retry_attempt} retries. Giving up.")
                     workflow.end_time = self.sim.current_time
                     current_task.end_time = self.sim.current_time
-                    history.log(self.sim.current_time, workflow.current_layer.name, SimulatorHistory.TASK_FAILED,
+                    history.log(self.sim.current_time, workflow.current_layer.name, EventType.TASK_FAILED,
                                 workflow_id=workflow.name, task_id=workflow.current_task.name,
                                 duration=current_task.end_time - current_task.start_time,
                                 value=current_task.retry_attempt)
                     history.log(self.sim.current_time, workflow.current_layer.name,
-                                SimulatorHistory.WORKFLOW_DROPPED_TASK_HAS_MAX_RETRIES, workflow_id=workflow.name,
+                                EventType.WORKFLOW_DROPPED_TASK_HAS_MAX_RETRIES, workflow_id=workflow.name,
                                 task_id=workflow.current_task.name, duration=workflow.end_time - workflow.start_time,
                                 value=workflow.retry_count)
 
@@ -146,7 +147,7 @@ class Scheduler():
                 current_task.retry_attempt += 1
                 workflow.retry_count += 1
                 history.log(self.sim.current_time, workflow.current_layer.name,
-                            SimulatorHistory.TASK_NO_INSTANCE_FOUND_DO_RETRY, workflow_id=workflow.name,
+                            EventType.TASK_NO_INSTANCE_FOUND_DO_RETRY, workflow_id=workflow.name,
                             task_id=workflow.current_task.name, value=workflow.current_task.retry_attempt)
                 self.sim.schedule(current_task.retry_delay, lambda: self.process_task(workflow), "queued_request")
                 return
@@ -158,8 +159,8 @@ class Scheduler():
             return
         self.sim.log(
             f"SCHEDULER: Task '{workflow.name}:{current_task.name}' assigned to instance '{current_layer.name}:{instances.name}'.")
-        history.log(self.sim.current_time, current_layer.name, SimulatorHistory.INSTANCE_WARM_START,
+        history.log(self.sim.current_time, current_layer.name, EventType.INSTANCE_WARM_START,
                     workflow_id=workflow.name, task_id=workflow.current_task.name, instance_id=instances.name)
-        history.log(self.sim.current_time, current_layer.name, SimulatorHistory.TASK_ASSIGNED,
+        history.log(self.sim.current_time, current_layer.name, EventType.TASK_ASSIGNED,
                     workflow_id=workflow.name, task_id=workflow.current_task.name, instance_id=instances.name)
         instances.start_new_request(workflow)

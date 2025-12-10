@@ -6,7 +6,8 @@ from tqdm import tqdm
 from framework.LayerConfig import LayerConfig
 from framework.RequesstManager import RequestManager, WorkflowTemplate
 from framework.Simulation import ServerlessSimulator
-from framework.SimulatorHistory import SimulatorHistoryPlotter, history
+from framework.SimulatorHistory import history
+from framework.SimulatorHistoryPlotter import SimulatorHistoryPlotter
 from framework.Task import Task
 
 
@@ -63,42 +64,42 @@ def start_simulation():
 
     serverlessSimulator.add_layer(
         LayerConfig(name="cloud", idle_timeout=0, max_instances=1, compute_time_multiplier=1, cold_start_time=0,
-            layer_transfer_to_info={}, memory_gb=4, vcpu=2, instance_based_cost_cpu_per_sec=0.000018,
-            # google cloud function cost per vCPU per second
-            instanced_based_cost_cost_memory_gb_per_sec=0.00000200,
-            # google cloud function cost per GB of memory per second
-            request_based_cost_cpu_per_sec=0.00002400,  # google cloud function cost per vCPU per second
-            request_based_cost_cost_memory_gb_per_sec=0.00000250,
-            # google cloud function cost per GB of memory per second
-            cost_per_million_request=0.40,  # google cloud function cost per million requests
+                    layer_transfer_to_info={}, memory_gb=4, vcpu=2, instance_based_cost_cpu_per_sec=0.000018,
+                    # google cloud function cost per vCPU per second
+                    instanced_based_cost_cost_memory_gb_per_sec=0.00000200,
+                    # google cloud function cost per GB of memory per second
+                    request_based_cost_cpu_per_sec=0.00002400,  # google cloud function cost per vCPU per second
+                    request_based_cost_cost_memory_gb_per_sec=0.00000250,
+                    # google cloud function cost per GB of memory per second
+                    cost_per_million_request=0.40,  # google cloud function cost per million requests
 
-        ))
+                    ))
 
     cloud = serverlessSimulator.get_layer("cloud")
-    tasks = [Task(name="task1", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+    tasks = [Task(name="task1", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-             Task(name="task2", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+             Task(name="task2", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-             Task(name="task3", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+             Task(name="task3", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-             Task(name="task4", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+             Task(name="task4", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-             Task(name="task5", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+             Task(name="task5", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-             Task(name="task6", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+             Task(name="task6", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-             Task(name="task7", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+             Task(name="task7", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-             Task(name="task8", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+             Task(name="task8", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-             Task(name="task9", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+             Task(name="task9", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact"),
-             Task(name="task10", input_mb=0, output_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
+             Task(name="task10", data_mb=0, base_compute_time=120, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact")]
 
     request_manager = RequestManager(serverlessSimulator,
                                      WorkflowTemplate(name="google_example_4", sim=serverlessSimulator, tasks=tasks,
-                                         start_layer=cloud))
+                                                      start_layer=cloud))
 
     start = time.time()
     request_manager.start_generating_requests(interval, pattern='uniform')
@@ -106,6 +107,6 @@ def start_simulation():
     end = time.time()
 
     print(f"Simulation took {end - start:.2f} seconds to run.")
-    plotter = SimulatorHistoryPlotter(history)
-    plotter.calc_metrics()
+    plotter = SimulatorHistoryPlotter(history, layer_order=["cloud"])
+    metrics = plotter.metrics
     plotter.print_stats()
