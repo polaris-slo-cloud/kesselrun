@@ -1,6 +1,7 @@
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
+from framework.EventType import EventType
 from framework.LayerConfig import LayerConfig
 from framework.SimulatorHistory import history, SimulatorHistory
 from framework.Workflow import Workflow
@@ -36,7 +37,7 @@ class Instance:
 
         self.sim.log(
             f"INSTANCE: '{self.name}' created with state 'COLD' to work on '{self.current_request.name}:{self.current_request.current_task.name}' at {self.sim.current_time:.2f}")
-        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=SimulatorHistory.INSTANCE_COLD_START,
+        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=EventType.INSTANCE_COLD_START,
                     workflow_id=req.name, task_id=req.current_task.name, instance_id=self.name)
         self.sim.schedule(self.layer_cold_start_time, self.warm_up, "Warm up instance after creation")
 
@@ -60,7 +61,7 @@ class Instance:
         self.state_required(InstanceState.COLD, InstanceState.WARM)
 
         history.log(time=self.sim.current_time, layer=self.layer_name,
-                    event_type=SimulatorHistory.INSTANCE_COLD_START_FINISHED, instance_id=self.name,
+                    event_type=EventType.INSTANCE_COLD_START_FINISHED, instance_id=self.name,
                     workflow_id=self.current_request.name, task_id=self.current_request.current_task.name,
                     duration=self.layer_cold_start_time)
         self.sim.log(
@@ -78,10 +79,10 @@ class Instance:
         # if its new last_used = current_time, else it was idle in queue
         if self.last_used != self.sim.current_time:
             history.log(time=self.sim.current_time, layer=self.layer_name,
-                        event_type=SimulatorHistory.INSTANCES_IDLE_DURATION, instance_id=self.name,
+                        event_type=EventType.INSTANCES_IDLE_DURATION, instance_id=self.name,
                         workflow_id=self.current_request.name, task_id=self.current_request.current_task.name,
                         duration=current_time - self.last_used)
-        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=SimulatorHistory.INSTANCE_WORKING,
+        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=EventType.INSTANCE_WORKING,
                     workflow_id=self.current_request.name, task_id=self.current_request.current_task.name,
                     instance_id=self.name)
         real_compute_time = self.current_request.current_task.base_compute_time * self.layer_compute_time_multiplier
@@ -107,13 +108,13 @@ class Instance:
         self.sim.log(
             f"INSTANCE: '{self.name}' '{self.state.name}' -> 'WARM' finished task '{self.current_request.name}:{curren_task.name}'")
         history.log(time=self.sim.current_time, layer=self.layer_name,
-                    event_type=SimulatorHistory.INSTANCES_BUSY_DURATION, instance_id=self.name,
+                    event_type=EventType.INSTANCES_BUSY_DURATION, instance_id=self.name,
                     workflow_id=self.current_request.name, task_id=self.current_request.current_task.name,
                     duration=self.layer_compute_time_multiplier * curren_task.base_compute_time)
 
         self.sim.log(
             f"TASK: '{self.current_request.name}:{curren_task.name}' finished processing at {current_time:.2f}, total_time={current_time - curren_task.start_time}. Instance '{self.name}' is now idle.")
-        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=SimulatorHistory.TASK_COMPLETED,
+        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=EventType.TASK_COMPLETED,
                     workflow_id=self.current_request.name, task_id=self.current_request.current_task.name,
                     instance_id=self.name, duration=current_time - curren_task.start_time)
 
@@ -146,15 +147,15 @@ class Instance:
         self.sim.log(f"INSTANCE: '{self.name}' destroyed at {self.sim.current_time:.2f}")
 
         history.log(time=self.sim.current_time, layer=self.layer_name,
-                    event_type=SimulatorHistory.INSTANCES_IDLE_DURATION, instance_id=self.name,
+                    event_type=EventType.INSTANCES_IDLE_DURATION, instance_id=self.name,
                     duration=self.sim.current_time - self.last_used)
-        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=SimulatorHistory.INSTANCE_DESTROYED,
+        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=EventType.INSTANCE_DESTROYED,
                     instance_id=self.name, )
 
         self.layer.mark_instance_not_warm(self)
         self.layer.instances.remove(self)
 
-        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=SimulatorHistory.INSTANCES_COUNT,
+        history.log(time=self.sim.current_time, layer=self.layer_name, event_type=EventType.INSTANCES_COUNT,
                     value=len(self.layer.instances))
 
     def stop_simulation(self):
@@ -164,7 +165,7 @@ class Instance:
             self.sim.log(
                 f"INSTANCE: '{self.name}' is being cleaned up. Last used at {self.last_used:.2f}, current time {self.sim.current_time:.2f}. Counting idle duration({self.sim.current_time - self.last_used:.2f}s).")
             history.log(time=self.sim.current_time, layer=self.layer_name,
-                        event_type=SimulatorHistory.INSTANCES_IDLE_DURATION, instance_id=self.name,
+                        event_type=EventType.INSTANCES_IDLE_DURATION, instance_id=self.name,
                         duration=self.sim.current_time - self.last_used)
         elif self.state == InstanceState.BUSY:
             self.sim.log(

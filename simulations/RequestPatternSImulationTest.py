@@ -7,10 +7,12 @@ import seaborn as sns
 from matplotlib import pyplot as plt
 from tqdm import tqdm
 
+from framework.EventType import EventType
 from framework.LayerConfig import LayerConfig
 from framework.RequesstManager import RequestManager, WorkflowTemplate
 from framework.Simulation import ServerlessSimulator
-from framework.SimulatorHistory import SimulatorHistoryPlotter, history, SimulatorHistory
+from framework.SimulatorHistory import history, SimulatorHistory
+from framework.SimulatorHistoryPlotter import SimulatorHistoryPlotter
 from framework.Task import Task
 
 
@@ -49,7 +51,7 @@ def start_simulation():
 
     simulation_time = 60 * 60 * 24
 
-    requests = 10000
+    requests = 200
     interval = simulation_time / requests
 
     serverlessSimulator = ServerlessSimulator(max_time=simulation_time, detailed_transfer_active=True, print_logs=False)
@@ -63,7 +65,7 @@ def start_simulation():
                     ))
 
     cloud = serverlessSimulator.get_layer("cloud")
-    tasks = [Task(name="task1", input_mb=0, output_mb=0, base_compute_time=0.1, max_retries=3, retry_delay=2,
+    tasks = [Task(name="task1", data_mb=0, base_compute_time=0.1, max_retries=3, retry_delay=2,
                   preferred_layer=cloud, latest_layer=cloud, placement_mode="exact")]
 
     request_manager1 = RequestManager(serverlessSimulator,
@@ -119,10 +121,10 @@ def start_simulation():
 
     print(f"Simulation took {end - start:.2f} seconds to run.")
     plotter = SimulatorHistoryPlotter(history)
-    plotter.calc_metrics()
+    metrics = plotter.metrics
 
     df = plotter.to_dataframe()
-    df['workflow_id'] = df[df['event_type'] == SimulatorHistory.WORKFLOW_BEGIN]["workflow_id"].str.extract(
+    df['workflow_id'] = df[df['event_type'] == EventType.WORKFLOW_BEGIN]["workflow_id"].str.extract(
         r'([a-zA-Z]+)')
 
     df['time_bin'] = pd.cut(df['time'], bins=50)
