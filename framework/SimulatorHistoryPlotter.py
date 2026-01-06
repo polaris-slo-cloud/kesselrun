@@ -87,18 +87,49 @@ class SimulatorHistoryPlotter:
         if layer_size == 1:
             axes = [axes]
 
-        event_types = self.df["event_type"].unique()
-        palette = sns.color_palette(n_colors=len(event_types))
+        # Build palette only from event types that actually appear
+        if "event_type" not in self.df.columns:
+            raise Exception("Missing column 'event_type' in history dataframe.")
+
+        event_types = list(pd.Series(self.df["event_type"]).dropna().unique())
+        palette = sns.color_palette(n_colors=max(1, len(event_types)))
         color_dict = dict(zip(event_types, palette))
 
-        layer_groups = self.df.groupby("layer", observed=False)
-        for ax, (layer, layer_df) in zip(axes, layer_groups):
-            ax = sns.histplot(data=layer_df, x="time", hue="event_type", multiple="stack", bins=50, palette=color_dict,
-                              ax=ax, legend=True)
+        # Iterate requested layers in order, but pull data from df
+        for i, layer in enumerate(layers):
+            ax = axes[i]
+            layer_df = self.df[self.df["layer"] == layer]
+
+            if layer_df.empty:
+                ax.text(0.5, 0.5, "no events", ha="center", va="center", transform=ax.transAxes)
+                ax.set_title(f"Events over time - {layer}")
+                ax.set_axis_off()
+                continue
+
+            # If event_type unusable, fallback to no-hue plot
+            if layer_df["event_type"].isna().all():
+                sns.histplot(data=layer_df, x="time", bins=50, ax=ax)
+            else:
+                # Ensure hue is consistent
+                layer_df = layer_df.copy()
+                layer_df["event_type"] = layer_df["event_type"].astype(str)
+
+                sns.histplot(
+                    data=layer_df,
+                    x="time",
+                    hue="event_type",
+                    multiple="stack",
+                    bins=50,
+                    palette=color_dict,
+                    ax=ax,
+                    legend=True,
+                )
+                sns.move_legend(ax, "upper left", bbox_to_anchor=(1.05, 1.1))
+
             ax.set_title(f"Events over time - {layer}")
             ax.set_ylabel("Event Count")
             ax.set_xlabel("Time")
-            sns.move_legend(ax, "upper left", bbox_to_anchor=(1.05, 1.1))
+
         plt.subplots_adjust(right=0.8)
         plt.tight_layout()
         plt.show()
@@ -335,12 +366,6 @@ class SimulatorHistoryPlotter:
         metrics = self.metrics
         layers = self.history.layer_order
 
-        # sns.set_style("whitegrid")
-        # sns.set_theme(style="white", context="talk")
-        # sns.set_palette("deep")
-        # sns.set_palette("Set2")
-        # sns.set_palette("viridis")
-
         def to_long_df(data_dict, id_col="Layer"):
             return pd.DataFrame(data_dict).melt(id_vars=id_col, var_name="Type", value_name="Value")
 
@@ -358,7 +383,8 @@ class SimulatorHistoryPlotter:
             return df_or_series.drop("total", errors="ignore").fillna(0)
 
         layer_metrics = pd.DataFrame(
-            {"Layer": layers, "Started": [metrics.task.started_tasks_per_layer.get(l, 0) for l in layers],
+            {"Layer": layers,
+             "Started": [metrics.task.started_tasks_per_layer.get(l, 0) for l in layers],
              "Assigned": [metrics.task.assigned_tasks_per_layer.get(l, 0) for l in layers],
              "Completed": [metrics.task.completed_tasks_per_layer.get(l, 0) for l in layers],
              "Failed": [metrics.task.failed_tasks_per_layer.get(l, 0) for l in layers],
@@ -382,42 +408,72 @@ class SimulatorHistoryPlotter:
         df_time = pd.concat([idle, busy, cold], axis=1)
         df_time["Layer"] = df_time.index
         instance_time_usage_agg_df = df_time.melt(id_vars="Layer", var_name="Type_Stat", value_name="Time")
-        instance_time_usage_agg_df[["Type", "Stat"]] = instance_time_usage_agg_df["Type_Stat"].str.rsplit(" ", n=1,
-                                                                                                          expand=True)
+        instance_time_usage_agg_df[["Type", "Stat"]] = instance_time_usage_agg_df["Type_Stat"].str.rsplit(
+            " ", n=1, expand=True
+        )
 
-        total_costs_df = pd.DataFrame({"Cost Type": ["Instance Cost", "Job Cost", "Request Cost"],
-                                       "Value": [metrics.total_instance_based_cost, metrics.total_job_based_cost,
-                                                 metrics.total_request_based_cost]})
+        total_costs_df = pd.DataFrame({
+            "Cost Type": ["Instance Cost", "Job Cost", "Request Cost"],
+            "Value": [metrics.total_instance_based_cost, metrics.total_job_based_cost, metrics.total_request_based_cost]
+        })
 
-
+        # -----------------------------
+        # BUGFIX: make cost_df lengths consistent with `layers`
+        # metrics.layer_costs may:
+        # - not include all layers
+        # - be in a different order than `layers`
+        # So we build rows per layer and fill missing with 0.
+        # -----------------------------
+        job_costs = []
+        request_costs = []
+        instance_costs = []
+        for l in layers:
+            c = metrics.layer_costs.get(l, None) if hasattr(metrics, "layer_costs") and metrics.layer_costs else None
+            if c is None:
+                job_costs.append(0.0)
+                request_costs.append(0.0)
+                instance_costs.append(0.0)
+            else:
+                job_costs.append(float(getattr(c, "job_based_cost", 0.0) or 0.0))
+                request_costs.append(float(getattr(c, "request_based_cost", 0.0) or 0.0))
+                instance_costs.append(float(getattr(c, "instance_based_cost", 0.0) or 0.0))
 
         cost_df = pd.DataFrame({
             "Layer": layers * 3,
-            "Cost ($)": (
-                [c.job_based_cost for c in metrics.layer_costs.values()] +
-                [c.request_based_cost for c in metrics.layer_costs.values()] +
-                [c.instance_based_cost for c in metrics.layer_costs.values()]
-            ),
-            "Type": ["Job"] * len(layers) + ["Request"] * len(layers) + ["Instance"] * len(layers)})
+            "Cost ($)": job_costs + request_costs + instance_costs,
+            "Type": ["Job"] * len(layers) + ["Request"] * len(layers) + ["Instance"] * len(layers)
+        })
 
         total_cost = sum(
             [metrics.total_instance_based_cost, metrics.total_job_based_cost, metrics.total_request_based_cost])
-        efficiency_df = pd.DataFrame({"Metric": ["Cost/Workflow", "Cost/Task", "Total Cost"],
-                                      "Value": [total_cost / max(1, metrics.workflow.completed_workflows),
-                                                total_cost / max(1, metrics.task.completed_tasks), total_cost]})
+        efficiency_df = pd.DataFrame({
+            "Metric": ["Cost/Workflow", "Cost/Task", "Total Cost"],
+            "Value": [
+                total_cost / max(1, metrics.workflow.completed_workflows),
+                total_cost / max(1, metrics.task.completed_tasks),
+                total_cost
+            ]
+        })
 
-        performance_df = pd.DataFrame(
-            {"Performance": ["Workflow\nCompletion", "Task\nSuccess", "Instance\nEfficiency", "Cold Start\nRatio"],
-             "Ratio": [metrics.workflow.completion_rate * 100, metrics.task.completion_rate * 100, (
-                     metrics.instance.busy_time / (
-                     metrics.instance.busy_time + metrics.instance.idle_time + metrics.instance.cold_start_time)) * 100,
-                       metrics.instance.cold_start_ratio * 100]})
+        performance_df = pd.DataFrame({
+            "Performance": ["Workflow\nCompletion", "Task\nSuccess", "Instance\nEfficiency", "Cold Start\nRatio"],
+            "Ratio": [
+                metrics.workflow.completion_rate * 100,
+                metrics.task.completion_rate * 100,
+                (metrics.instance.busy_time / max(1e-12, (
+                            metrics.instance.busy_time + metrics.instance.idle_time + metrics.instance.cold_start_time))) * 100,
+                metrics.instance.cold_start_ratio * 100
+            ]
+        })
 
-        success_df = pd.DataFrame({"Layer": self.history.layer_order, "Success Rate": [
-            metrics.task.completed_tasks_per_layer.get(layer, 0) / max(1,
-                                                                       metrics.task.started_tasks_per_layer.get(layer,
-                                                                                                                0)) for
-            layer in self.history.layer_order]})
+        success_df = pd.DataFrame({
+            "Layer": self.history.layer_order,
+            "Success Rate": [
+                metrics.task.completed_tasks_per_layer.get(layer, 0) / max(1, metrics.task.started_tasks_per_layer.get(
+                    layer, 0))
+                for layer in self.history.layer_order
+            ]
+        })
 
         fig, axes = plt.subplots(4, 4, figsize=(20, 20))
         axes = axes.flatten()
@@ -425,12 +481,20 @@ class SimulatorHistoryPlotter:
         plt.suptitle("Metrics Dashboard", fontsize=16)
 
         # ---- Workflow Metrics ----
-        pie(axes[0], [metrics.workflow.completed_workflows, metrics.workflow.dropped_workflows],
-            ["Completed", "Dropped"], f"Workflow Completion Rate\n(Total: {metrics.workflow.total_workflows})")
+        pie(
+            axes[0],
+            [metrics.workflow.completed_workflows, metrics.workflow.dropped_workflows],
+            ["Completed", "Dropped"],
+            f"Workflow Completion Rate\n(Total: {metrics.workflow.total_workflows})"
+        )
 
         workflow_long = layer_metrics[["Layer", "Workflow Min", "Workflow Mean", "Workflow Max"]]
-        barplot(axes[1], to_long_df(workflow_long, id_col="Layer"), x="Layer", y="Value", hue="Type",
-                title="Workflow Completion Time per Layer")
+        barplot(
+            axes[1],
+            to_long_df(workflow_long, id_col="Layer"),
+            x="Layer", y="Value", hue="Type",
+            title="Workflow Completion Time per Layer"
+        )
 
         # ---- Data Transfer Metrics ----
         x = range(len(layers))
@@ -446,8 +510,12 @@ class SimulatorHistoryPlotter:
 
         # ---- Task Metrics ----
         other_tasks = max(0, metrics.task.started_tasks - metrics.task.completed_tasks - metrics.task.failed_tasks)
-        pie(axes[3], [metrics.task.completed_tasks, metrics.task.failed_tasks, other_tasks],
-            ["Completed", "Failed", "Other"], f"Task Status\n(Started: {metrics.task.started_tasks})")
+        pie(
+            axes[3],
+            [metrics.task.completed_tasks, metrics.task.failed_tasks, other_tasks],
+            ["Completed", "Failed", "Other"],
+            f"Task Status\n(Started: {metrics.task.started_tasks})"
+        )
 
         task_long = to_long_df(layer_metrics[["Layer", "Started", "Assigned", "Completed", "Failed", "Retries"]])
         barplot(axes[4], task_long, x="Layer", y="Value", hue="Type", title="Task Metrics per Layer")
@@ -459,24 +527,35 @@ class SimulatorHistoryPlotter:
         instance_count_long = to_long_df(layer_metrics[["Layer", "Cold Starts", "Warm Starts", "Destroyed"]])
         barplot(axes[6], instance_count_long, x="Layer", y="Value", hue="Type", title="Instance Starts per Layer")
 
-        barplot(axes[7], instance_time_usage_agg_df, x="Layer", y="Time", hue="Type_Stat",
-                title="Instance Time Usage Aggregates Metrics per Layer")
+        barplot(
+            axes[7],
+            instance_time_usage_agg_df,
+            x="Layer", y="Time", hue="Type_Stat",
+            title="Instance Time Usage Aggregates Metrics per Layer"
+        )
 
         instance_time_sum_long = to_long_df(layer_metrics[["Layer", "Cold Time", "Busy Time", "Idle Time"]])
         barplot(axes[8], instance_time_sum_long, x="Layer", y="Value", hue="Type",
                 title="Instance Time Usage Metrics per Layer")
 
         # ---- Cost Metrics ----
-        total_time = [v.total_time for v in metrics.layer_costs.values()]
-        barplot(axes[9], pd.DataFrame({"Layer": layers, "Total Time": total_time}), x="Layer", y="Total Time",
-                title="Total Time per Layer")
+        # Keep it similar, but align total_time to `layers` too (avoids future mismatches)
+        total_time = []
+        for l in layers:
+            c = metrics.layer_costs.get(l, None) if hasattr(metrics, "layer_costs") and metrics.layer_costs else None
+            total_time.append(float(getattr(c, "total_time", 0.0) or 0.0) if c is not None else 0.0)
+
+        barplot(
+            axes[9],
+            pd.DataFrame({"Layer": layers, "Total Time": total_time}),
+            x="Layer", y="Total Time",
+            title="Total Time per Layer"
+        )
 
         barplot(axes[10], total_costs_df, x="Cost Type", y="Value", hue="Cost Type", title="Total Costs ($)",
                 rotation=0)
-
         barplot(axes[11], cost_df, x="Layer", y="Cost ($)", hue="Type", title="Costs by Layer")
 
-        sns.barplot(data=efficiency_df, x="Value", y="Metric", ax=axes[12], hue="Metric", orient="h")
         barplot(axes[12], efficiency_df, x="Value", y="Metric", title="Cost Efficiency Metrics", hue="Metric",
                 orient="h")
         for container in axes[12].containers:

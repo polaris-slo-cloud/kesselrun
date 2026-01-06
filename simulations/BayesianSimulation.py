@@ -60,8 +60,23 @@ def run_bayesian_sim(sat_idle, sat_max, gs_idle, gs_max, edge_idle, edge_max, ta
     history.reset()
     simulation_time = 60 * 60
 
-    total_requests = 200
+
+
+
+    trace_df = pd.read_csv('data/trace_minute_counts.csv')
+
+    total_requests = int(trace_df["count"].sum())
+
+    bin_seconds = 60.0
+
+    t0 = float(trace_df["bin"].min())
+    t1 = float(trace_df["bin"].max())
+
+    simulation_time = int((t1 - t0 + 1) * bin_seconds)
+
     interval = simulation_time / total_requests
+
+
 
     serverlessSimulator = ServerlessSimulator(max_time=simulation_time, detailed_transfer_active=True, print_logs=False)
 
@@ -128,12 +143,12 @@ def run_bayesian_sim(sat_idle, sat_max, gs_idle, gs_max, edge_idle, edge_max, ta
                                      WorkflowTemplate(name="img_proc", sim=serverlessSimulator, tasks=tasks,
                                                       start_layer=drone))
 
-    request_manager.start_generating_requests(interval, pattern='exponential')
+    request_manager.start_generating_requests(interval, pattern='trace')
     serverlessSimulator.run()
 
     plotter = SimulatorHistoryPlotter(history)
     metrics = plotter.metrics
-    # plotter.print_stats()
+    plotter.print_stats()
 
     total_cost = metrics.total_instance_based_cost
     drop_rate = metrics.workflow.drop_rate
@@ -211,6 +226,6 @@ def start_bayesian():
     plotter.plot_metrics_dashboard()
 
     dataframe = plotter.to_dataframe()
-    df_csv = dataframe.to_csv("simulation_results_bayesian.csv", index=False)
+    df_csv = dataframe.to_csv("logs/simulation_results_bayesian.csv", index=False)
 
     return optimizer

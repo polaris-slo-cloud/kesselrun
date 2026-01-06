@@ -1,3 +1,4 @@
+import os
 import threading
 import time
 
@@ -11,7 +12,7 @@ from framework.EventType import EventType
 from framework.LayerConfig import LayerConfig
 from framework.RequesstManager import RequestManager, WorkflowTemplate
 from framework.Simulation import ServerlessSimulator
-from framework.SimulatorHistory import history, SimulatorHistory
+from framework.SimulatorHistory import history
 from framework.SimulatorHistoryPlotter import SimulatorHistoryPlotter
 from framework.Task import Task
 
@@ -22,18 +23,19 @@ def run_with_progress(serverlessSimulator):
     stop_flag = threading.Event()
 
     def poll():
-        last = 0
+        last = 0.0
         while not stop_flag.is_set():
-            current = serverlessSimulator.current_time
+            current = float(serverlessSimulator.current_time)
             if current > last:
                 pbar.update(current - last)
                 last = current
-            if current >= serverlessSimulator.max_time:
+            if current >= float(serverlessSimulator.max_time):
                 break
             time.sleep(0.1)
-        final_time = serverlessSimulator.current_time
-        if final_time < serverlessSimulator.max_time:
-            pbar.update(serverlessSimulator.max_time - final_time)
+
+        final_time = float(serverlessSimulator.current_time)
+        if final_time < float(serverlessSimulator.max_time):
+            pbar.update(float(serverlessSimulator.max_time) - final_time)
         pbar.close()
 
     t = threading.Thread(target=poll, daemon=True)
@@ -49,91 +51,362 @@ def run_with_progress(serverlessSimulator):
 def start_simulation():
     history.reset()
 
-    simulation_time = 60 * 60 * 24
+    simulation_time = 60 * 60 * 24  # 1 day (seconds)
 
+    # knobs for synthetic patterns
     requests = 200
     interval = simulation_time / requests
 
-    serverlessSimulator = ServerlessSimulator(max_time=simulation_time, detailed_transfer_active=True, print_logs=False)
+    serverlessSimulator = ServerlessSimulator(
+        max_time=simulation_time,
+        detailed_transfer_active=True,
+        print_logs=False,
+    )
 
     serverlessSimulator.add_layer(
-        LayerConfig(name="cloud", idle_timeout=0, max_instances=99, compute_time_multiplier=1, cold_start_time=0,
-                    layer_transfer_to_info={}, memory_gb=4, vcpu=2, instance_based_cost_cpu_per_sec=0.000018,
-                    instanced_based_cost_cost_memory_gb_per_sec=0, request_based_cost_cpu_per_sec=0,
-                    request_based_cost_cost_memory_gb_per_sec=0, cost_per_million_request=0,
-
-                    ))
+        LayerConfig(
+            name="cloud",
+            idle_timeout=0,
+            max_instances=99,
+            compute_time_multiplier=1,
+            cold_start_time=0,
+            layer_transfer_to_info={},
+            memory_gb=4,
+            vcpu=2,
+            instance_based_cost_cpu_per_sec=0.000018,
+            instanced_based_cost_cost_memory_gb_per_sec=0,
+            request_based_cost_cpu_per_sec=0,
+            request_based_cost_cost_memory_gb_per_sec=0,
+            cost_per_million_request=0,
+        )
+    )
 
     cloud = serverlessSimulator.get_layer("cloud")
-    tasks = [Task(name="task1", data_mb=0, base_compute_time=0.1, max_retries=3, retry_delay=2,
-                  preferred_layer=cloud, latest_layer=cloud, placement_mode="exact")]
 
-    request_manager1 = RequestManager(serverlessSimulator,
-                                      WorkflowTemplate(name="uniform", sim=serverlessSimulator, tasks=tasks,
-                                                       start_layer=cloud))
-    request_manager2 = RequestManager(serverlessSimulator,
-                                      WorkflowTemplate(name="poisson", sim=serverlessSimulator, tasks=tasks,
-                                                       start_layer=cloud))
-    request_manager3 = RequestManager(serverlessSimulator,
-                                      WorkflowTemplate(name="exponential", sim=serverlessSimulator, tasks=tasks,
-                                                       start_layer=cloud))
-    request_manager4 = RequestManager(serverlessSimulator,
-                                      WorkflowTemplate(name="other", sim=serverlessSimulator, tasks=tasks,
-                                                       start_layer=cloud))
+    tasks = [
+        Task(
+            name="task1",
+            data_mb=0,
+            base_compute_time=0.1,
+            max_retries=3,
+            retry_delay=2,
+            preferred_layer=cloud,
+            latest_layer=cloud,
+            placement_mode="exact",
+        )
+    ]
 
-    start = time.time()
-    request_manager1.start_generating_requests(interval, pattern='uniform')
-    request_manager2.start_generating_requests(interval, pattern='poisson')
-    request_manager3.start_generating_requests(interval, pattern='exponential')
-    other_function = lambda: np.random.normal(loc=interval, scale=interval / 2)
+    request_manager1 = RequestManager(
+        serverlessSimulator,
+        WorkflowTemplate(name="uniform", sim=serverlessSimulator, tasks=tasks, start_layer=cloud),
+    )
+    request_manager2 = RequestManager(
+        serverlessSimulator,
+        WorkflowTemplate(name="poisson", sim=serverlessSimulator, tasks=tasks, start_layer=cloud),
+    )
+    request_manager3 = RequestManager(
+        serverlessSimulator,
+        WorkflowTemplate(name="exponential", sim=serverlessSimulator, tasks=tasks, start_layer=cloud),
+    )
+    request_manager4 = RequestManager(
+        serverlessSimulator,
+        WorkflowTemplate(name="other", sim=serverlessSimulator, tasks=tasks, start_layer=cloud),
+    )
 
-    def wave_function(simulation_time, requests, amplitude=0.8, cycles=3):
-        resolution = 20000
+    # -----------------------------------------------------------------------------
+    # "other" request pattern from a trace: (minute_of_day, requests_in_minute)
+    # -----------------------------------------------------------------------------
+    BIN_SECONDS = 60.0
 
-        points = np.linspace(0, 1, resolution)
-        sine_wave = 1 + amplitude * np.sin(2 * np.pi * cycles * points )
-        cdf = np.cumsum(sine_wave)
-        cdf /= cdf[-1]
+    TRACE_MINUTE_COUNTS = [
+        (102, 15), (103, 5170), (104, 23294), (105, 15119), (106, 71), (107, 152), (108, 40),
+        (110, 12), (111, 61), (112, 74), (113, 70), (114, 38), (115, 7), (116, 3), (117, 116),
+        (118, 22), (119, 7), (120, 2), (121, 313), (122, 372), (123, 174), (124, 350), (125, 41),
+        (126, 256), (127, 80), (128, 157), (129, 175), (130, 82), (131, 351), (132, 134), (133, 34),
+        (134, 11), (135, 11), (136, 70), (137, 197), (138, 118), (139, 47), (140, 44), (141, 1),
+        (142, 139), (143, 14), (144, 48), (145, 63), (146, 12), (147, 84), (148, 64), (149, 4),
+        (151, 53), (152, 72), (153, 70), (155, 56), (156, 13), (157, 94), (158, 15), (159, 10),
+        (161, 54), (162, 80), (163, 46), (166, 55), (167, 116), (168, 76), (170, 41), (171, 46),
+        (172, 52), (173, 20), (174, 10), (176, 49), (177, 58), (178, 12), (179, 10), (180, 19),
+        (181, 58), (182, 482), (183, 50), (184, 65), (185, 22), (186, 49), (187, 53), (188, 64),
+        (189, 11), (190, 11), (191, 98), (192, 45), (193, 21), (194, 4), (195, 24), (196, 79),
+        (197, 132), (198, 24), (199, 57), (200, 39), (201, 61), (202, 65), (204, 48), (206, 17),
+        (207, 99), (208, 43), (209, 12), (212, 187), (213, 78), (214, 3), (215, 29), (216, 17),
+        (217, 64), (218, 46), (219, 37), (221, 15), (222, 43), (223, 56), (224, 36), (226, 39),
+        (227, 126), (228, 29), (229, 25), (230, 9), (231, 37), (232, 46), (233, 26), (234, 3),
+        (237, 50), (238, 32), (239, 22), (241, 308), (242, 537), (243, 105), (244, 390), (245, 20),
+        (246, 154), (247, 245), (248, 245), (249, 159), (250, 129), (251, 164), (252, 55), (253, 81),
+        (254, 132), (256, 150), (257, 163), (258, 172), (259, 148), (260, 8), (261, 46), (262, 64),
+        (263, 23), (264, 43), (265, 28), (266, 13), (267, 106), (268, 67), (269, 26), (270, 28),
+        (272, 520), (273, 35), (274, 153), (275, 125), (276, 333), (277, 114), (278, 487), (279, 220),
+        (280, 117), (281, 459), (282, 305), (283, 507), (284, 236), (285, 64), (286, 91), (287, 142),
+        (288, 147), (289, 378), (290, 111), (291, 107), (292, 319), (293, 529), (294, 9), (295, 52),
+        (296, 54), (297, 150), (298, 37), (299, 3), (301, 218), (302, 630), (303, 340), (304, 410),
+        (305, 247), (306, 222), (307, 499), (308, 619), (309, 337), (310, 53), (311, 760), (312, 78),
+        (313, 465), (314, 148), (315, 518), (316, 123), (317, 584), (318, 113), (319, 182), (320, 109),
+        (321, 442), (322, 293), (323, 88), (324, 214), (325, 32), (326, 218), (327, 321), (328, 100),
+        (329, 281), (330, 51), (331, 197), (332, 270), (333, 137), (334, 437), (335, 611), (336, 135),
+        (337, 1251), (338, 692), (339, 269), (340, 987), (341, 613), (342, 327), (343, 357), (344, 652),
+        (345, 958), (346, 292), (347, 220), (348, 305), (349, 202), (350, 316), (351, 285), (352, 103),
+        (353, 624), (354, 13), (355, 661), (357, 296), (358, 42), (359, 124), (360, 37), (361, 409),
+        (362, 396), (363, 12), (364, 363), (365, 55), (366, 110), (367, 53), (368, 418), (369, 65),
+        (370, 512), (371, 317), (372, 908), (373, 80), (374, 706), (375, 34), (376, 353), (377, 583),
+        (378, 384), (379, 847), (380, 99), (381, 645), (382, 173), (383, 306), (384, 466), (385, 329),
+        (386, 526), (387, 729), (388, 10), (389, 564), (390, 61), (391, 560), (392, 560), (393, 111),
+        (394, 332), (395, 233), (396, 32), (397, 114), (398, 41), (400, 161), (402, 961), (403, 26),
+        (404, 713), (406, 194), (407, 162), (408, 50), (409, 55), (410, 306), (411, 197), (412, 670),
+        (413, 216), (414, 150), (415, 39), (416, 145), (417, 350), (418, 34), (419, 24), (421, 372),
+        (422, 467), (423, 255), (424, 101), (425, 190), (426, 105), (427, 83), (428, 144), (430, 114),
+        (431, 146), (432, 142), (433, 132), (434, 767), (435, 227), (436, 122), (437, 144), (438, 12),
+        (439, 405), (440, 612), (441, 52), (442, 313), (443, 421), (444, 387), (445, 941), (446, 117),
+        (447, 865), (448, 291), (449, 607), (451, 248), (452, 859), (453, 1570), (454, 1095), (455, 925),
+        (456, 509), (457, 1002), (458, 1716), (459, 785), (460, 1215), (461, 69), (462, 177), (463, 65),
+        (465, 417), (466, 514), (467, 474), (468, 134), (469, 62), (470, 33), (471, 61), (472, 124),
+        (473, 20), (474, 12), (475, 67), (476, 14), (477, 67), (478, 47), (479, 11), (481, 786),
+        (482, 1288), (483, 1159), (484, 825), (485, 1054), (486, 922), (487, 1196), (488, 894), (489, 1118),
+        (490, 1091), (491, 874), (492, 764), (493, 225), (494, 798), (495, 156), (496, 384), (497, 544),
+        (498, 267), (499, 61), (500, 72), (501, 326), (502, 191), (503, 27), (504, 88), (505, 15),
+        (506, 170), (507, 137), (508, 38), (509, 4), (510, 49), (512, 1298), (513, 138), (514, 3),
+        (515, 46), (516, 52), (517, 85), (518, 12), (519, 15), (521, 97), (522, 219), (523, 34),
+        (524, 19), (525, 11), (526, 33), (527, 129), (528, 17), (530, 31), (531, 99), (532, 110),
+        (533, 30), (535, 18), (536, 29), (537, 30), (538, 13), (541, 447), (542, 1132), (543, 871),
+        (544, 848), (545, 400), (546, 685), (547, 1342), (548, 1531), (549, 65), (550, 220), (551, 281),
+        (552, 129), (553, 274), (554, 162), (555, 228), (556, 561), (557, 1516), (558, 543), (559, 339),
+        (560, 49), (561, 301), (562, 285), (563, 185), (564, 276), (565, 128), (566, 81), (567, 106),
+        (568, 48), (569, 15), (570, 7), (571, 692), (572, 1282), (573, 83), (574, 27), (575, 47),
+        (577, 80), (578, 88), (579, 50), (581, 38), (582, 142), (583, 17), (584, 47), (585, 22),
+        (586, 83), (587, 162), (588, 31), (589, 9), (590, 20), (591, 44), (592, 63), (593, 78),
+        (594, 20), (595, 10), (596, 57), (597, 88), (598, 23), (599, 23), (601, 563), (602, 1116),
+        (603, 557), (604, 1212), (605, 426), (606, 669), (607, 304), (608, 46), (609, 106), (610, 89),
+        (611, 152), (612, 147), (613, 178), (614, 62), (615, 39), (616, 181), (617, 1145), (618, 221),
+        (619, 97), (621, 54), (622, 40), (623, 29), (625, 653), (626, 119), (627, 12), (628, 72),
+        (629, 14), (630, 28), (631, 336), (632, 1124), (633, 205), (634, 10), (635, 13), (636, 153),
+        (637, 127), (638, 55), (639, 37), (640, 15), (641, 14), (642, 52), (643, 125), (645, 4),
+        (646, 57), (647, 138), (648, 65), (649, 24), (650, 23), (651, 69), (652, 28), (653, 52),
+        (654, 9), (657, 116), (659, 21), (661, 603), (662, 916), (663, 98), (664, 13), (665, 9),
+        (666, 51), (667, 46), (668, 158), (669, 125), (670, 38), (671, 64), (672, 24), (673, 23),
+        (674, 19), (675, 4), (676, 178), (677, 365), (678, 28), (679, 18), (680, 59), (681, 50),
+        (682, 35), (683, 99), (684, 81), (685, 17), (686, 48), (687, 59), (688, 12), (689, 26),
+        (690, 11), (691, 237), (692, 756), (693, 161), (694, 232), (695, 283), (696, 164), (697, 184),
+        (698, 264), (699, 202), (700, 52), (701, 123), (702, 175), (703, 12), (704, 177), (705, 46),
+        (707, 223), (708, 184), (709, 84), (710, 67), (711, 77), (712, 33), (713, 38), (714, 3),
+        (716, 156), (717, 800), (718, 12), (719, 21), (721, 209), (722, 1208), (723, 334), (724, 69),
+        (725, 24), (726, 75), (727, 754), (728, 92), (729, 63), (730, 3), (731, 174), (732, 56),
+        (733, 52), (734, 11), (736, 157), (737, 83), (738, 31), (741, 121), (742, 74), (743, 18),
+        (744, 34), (746, 50), (747, 83), (748, 70), (749, 24), (750, 8), (751, 378), (752, 585),
+        (753, 1223), (754, 1090), (755, 611), (756, 278), (757, 1230), (758, 1478), (759, 1248),
+        (760, 790), (761, 1334), (762, 1035), (763, 849), (764, 1270), (765, 1076), (766, 1467),
+        (767, 305), (768, 127), (769, 418), (770, 282), (771, 1105), (772, 271), (773, 375), (774, 259),
+        (775, 88), (776, 84), (777, 171), (778, 155), (779, 28), (780, 24), (781, 297), (782, 849),
+        (783, 661), (784, 246), (785, 39), (786, 374), (787, 213), (788, 189), (789, 109), (790, 39),
+        (791, 264), (792, 39), (793, 112), (794, 21), (795, 63), (796, 138), (797, 193), (798, 47),
+        (799, 11), (800, 9), (801, 122), (802, 30), (803, 24), (804, 4), (806, 82), (807, 40),
+        (808, 12), (809, 21), (810, 3), (811, 417), (812, 292), (813, 35), (814, 83), (815, 10),
+        (817, 175), (818, 11), (819, 128), (820, 6), (821, 140), (822, 130), (823, 55), (824, 12),
+        (825, 16), (826, 95), (827, 107), (828, 47), (829, 37), (830, 9), (832, 163), (833, 57),
+        (834, 19), (835, 4), (836, 76), (837, 154), (838, 46), (839, 23), (840, 24), (841, 171),
+        (842, 229), (843, 1116), (844, 146), (845, 33), (846, 9), (847, 931), (848, 243), (849, 23),
+        (850, 36), (852, 281), (853, 33), (854, 49), (855, 7), (857, 326), (858, 188), (860, 56),
+        (861, 57), (862, 106), (863, 56), (864, 13), (865, 337), (866, 124), (867, 142), (868, 22),
+        (869, 77), (872, 192), (873, 77), (874, 255), (875, 82), (877, 99), (878, 15), (879, 357),
+        (880, 318), (881, 1), (882, 155), (883, 61), (884, 58), (885, 47), (886, 385), (887, 57),
+        (888, 114), (889, 23), (890, 12), (891, 88), (892, 314), (893, 12), (894, 4), (895, 28),
+        (896, 43), (897, 47), (898, 25), (899, 49), (900, 18), (901, 239), (902, 665), (903, 66),
+        (904, 30), (905, 37), (906, 94), (907, 280), (908, 67), (909, 38), (910, 68), (911, 78),
+        (912, 171), (913, 172), (914, 13), (915, 39), (916, 236), (917, 338), (918, 73), (919, 50),
+        (920, 22), (921, 71), (922, 43), (923, 87), (924, 102), (925, 23), (926, 75), (927, 83),
+        (928, 47), (930, 52), (931, 207), (932, 245), (933, 179), (934, 46), (935, 44), (936, 77),
+        (937, 62), (938, 74), (939, 58), (940, 64), (941, 98), (942, 67), (943, 84), (944, 81),
+        (946, 580), (947, 725), (948, 165), (949, 785), (950, 756), (951, 55), (952, 16), (953, 31),
+        (954, 17), (956, 25), (957, 100), (958, 23), (959, 24), (960, 7), (961, 280), (962, 232),
+        (963, 44), (964, 85), (965, 22), (966, 156), (967, 194), (968, 255), (969, 237), (970, 197),
+        (971, 142), (972, 35), (973, 54), (974, 24), (976, 180), (977, 217), (978, 22), (979, 292),
+        (980, 819), (981, 846), (982, 289), (983, 67), (984, 12), (986, 33), (987, 159), (988, 6),
+        (989, 68), (991, 287), (992, 317), (993, 43), (994, 56), (995, 9), (996, 74), (997, 83),
+        (998, 168), (999, 10), (1000, 12), (1002, 134), (1003, 69), (1004, 24), (1005, 37),
+        (1006, 160), (1007, 89), (1009, 29), (1010, 9), (1011, 78), (1012, 18), (1013, 118),
+        (1014, 20), (1015, 12), (1016, 66), (1017, 85), (1018, 3), (1020, 9), (1021, 448),
+        (1022, 443), (1023, 398), (1024, 1241), (1025, 477), (1026, 44), (1027, 62), (1028, 17),
+        (1029, 69), (1030, 13), (1031, 186), (1032, 53), (1033, 6), (1034, 65), (1036, 128),
+        (1037, 144), (1038, 145), (1039, 30), (1040, 26), (1041, 191), (1042, 742), (1043, 1317),
+        (1044, 1150), (1045, 27), (1046, 54), (1047, 67), (1048, 28), (1049, 43), (1050, 228),
+        (1051, 84), (1052, 227), (1053, 437), (1054, 1601), (1055, 110), (1056, 136), (1057, 75),
+        (1058, 31), (1059, 62), (1062, 188), (1064, 5), (1065, 35), (1066, 97), (1067, 227),
+        (1068, 786), (1069, 603), (1070, 13), (1071, 147), (1072, 829), (1073, 1292), (1074, 3),
+        (1075, 28), (1076, 48), (1077, 140), (1078, 1404), (1079, 1556), (1080, 37), (1081, 82),
+        (1082, 625), (1083, 154), (1084, 182), (1085, 1046), (1086, 1018), (1087, 845), (1088, 801),
+        (1089, 14), (1090, 351), (1091, 120), (1092, 487), (1093, 242), (1094, 157), (1095, 2576),
+        (1096, 1832), (1097, 1592), (1098, 1461), (1099, 2460), (1100, 2690), (1101, 2491), (1102, 985),
+        (1103, 314), (1104, 92), (1105, 17), (1106, 98), (1107, 94), (1108, 43), (1109, 4),
+        (1110, 27), (1111, 748), (1112, 600), (1113, 64), (1114, 20), (1115, 122), (1116, 774),
+        (1117, 1046), (1118, 253), (1119, 38), (1121, 57), (1122, 114), (1123, 28), (1124, 27),
+        (1125, 26), (1126, 92), (1127, 130), (1128, 79), (1129, 33), (1130, 23), (1131, 897),
+        (1132, 1191), (1133, 255), (1135, 545), (1136, 1284), (1137, 453), (1139, 1310),
+        (1140, 3986), (1141, 4086), (1142, 2008), (1143, 803), (1144, 902), (1145, 37), (1146, 712),
+        (1147, 1206), (1148, 1342), (1149, 1840), (1150, 1977), (1151, 1972), (1152, 2075),
+        (1153, 703), (1154, 1383), (1155, 1078), (1156, 770), (1157, 848), (1158, 1719),
+        (1159, 1173), (1160, 290), (1161, 236), (1162, 928), (1163, 421), (1164, 156), (1165, 100),
+        (1166, 105), (1167, 2408), (1168, 4107), (1169, 715), (1171, 98), (1172, 277), (1173, 42),
+        (1174, 12), (1175, 39), (1176, 97), (1177, 441), (1178, 1814), (1179, 930), (1180, 94),
+        (1181, 1346), (1182, 1084), (1183, 14), (1184, 72), (1185, 24), (1186, 94), (1187, 299),
+        (1188, 158), (1189, 37), (1190, 9), (1192, 3432), (1193, 3532), (1194, 198), (1195, 32),
+        (1196, 62), (1197, 71), (1198, 25), (1199, 979), (1200, 1071), (1201, 1133), (1202, 744),
+        (1203, 573), (1204, 400), (1205, 63), (1207, 587), (1208, 391), (1209, 27), (1210, 148),
+        (1211, 1514), (1212, 1427), (1213, 229), (1214, 617), (1215, 2461), (1216, 3964),
+        (1217, 1336), (1218, 201), (1219, 53), (1220, 55), (1221, 102), (1222, 71), (1223, 36),
+        (1224, 62), (1225, 20), (1226, 119), (1227, 76), (1228, 29), (1229, 231), (1230, 692),
+        (1231, 571), (1232, 994), (1233, 2394), (1234, 1301), (1235, 837), (1236, 228), (1237, 805),
+        (1238, 1641), (1239, 948), (1240, 100), (1241, 105), (1242, 82), (1243, 37), (1244, 75),
+        (1245, 56), (1246, 113), (1247, 286), (1248, 21), (1249, 50), (1250, 37), (1251, 102),
+        (1252, 65), (1253, 35), (1254, 116), (1255, 24), (1256, 116), (1257, 74), (1258, 27),
+        (1260, 20), (1262, 537), (1263, 185), (1264, 131), (1265, 193), (1266, 345), (1267, 89),
+        (1268, 349), (1269, 141), (1271, 389), (1272, 76), (1273, 156), (1274, 3), (1275, 15),
+        (1276, 68), (1277, 101), (1278, 304), (1279, 163), (1280, 115), (1281, 202), (1282, 240),
+        (1283, 261), (1284, 16), (1285, 151), (1286, 51), (1287, 79), (1288, 870), (1289, 945),
+        (1290, 979), (1291, 635), (1292, 301), (1293, 175), (1294, 313), (1295, 129), (1296, 125),
+        (1297, 80), (1298, 93), (1299, 44), (1300, 24), (1301, 176), (1302, 74), (1303, 34),
+        (1304, 23), (1305, 8), (1306, 60), (1307, 83), (1308, 115), (1309, 27), (1310, 12),
+        (1311, 130), (1312, 32), (1313, 95), (1314, 41), (1315, 31), (1316, 77), (1317, 13),
+        (1318, 56), (1319, 60), (1320, 15), (1321, 280), (1322, 351), (1323, 38), (1324, 317),
+        (1326, 261), (1327, 36), (1328, 182), (1329, 19), (1330, 268), (1331, 59), (1332, 255),
+        (1333, 345), (1334, 13), (1335, 77), (1336, 92), (1337, 171), (1338, 120), (1339, 8),
+        (1340, 54), (1341, 48), (1342, 66), (1343, 22), (1344, 81), (1346, 65), (1347, 59),
+        (1348, 20), (1349, 35), (1350, 13), (1351, 71), (1352, 66), (1353, 78), (1354, 28),
+        (1355, 9), (1356, 14), (1357, 114), (1358, 11), (1362, 81), (1363, 15), (1364, 11),
+        (1365, 38), (1366, 85), (1367, 180), (1368, 58), (1369, 59), (1370, 25), (1371, 134),
+        (1372, 34), (1373, 29), (1374, 1), (1375, 8), (1376, 54), (1377, 51), (1378, 63), (1379, 45),
+        (1382, 642), (1383, 225), (1384, 184), (1385, 67), (1386, 57), (1387, 66), (1389, 69),
+        (1390, 8), (1391, 108), (1392, 26), (1393, 42), (1394, 18), (1395, 33), (1396, 128),
+        (1397, 123), (1399, 77), (1400, 9), (1401, 42), (1402, 53), (1403, 9), (1404, 20),
+        (1406, 60), (1407, 49), (1408, 34), (1410, 20), (1411, 76), (1412, 89), (1413, 90),
+        (1414, 42), (1415, 12), (1416, 79), (1417, 32), (1418, 26), (1419, 11), (1421, 115),
+        (1422, 48), (1423, 49), (1424, 16), (1426, 53), (1427, 82), (1428, 60), (1429, 40),
+        (1430, 8), (1431, 56), (1432, 111), (1433, 23), (1434, 7), (1436, 131), (1437, 34),
+        (1438, 44), (1439, 3),
+    ]
 
-        q = (np.arange(1, requests +1) - 0.5) / requests
+    # scale controls ONLY the trace stream (request_manager4)
+    scale = 0.1
+    cap_per_bin = None
 
-        absolute_time = simulation_time * np.interp(q, cdf, points)
+    # -----------------------------------------------------------------------------
+    # Trace -> inter-arrival deltas generator
+    # -----------------------------------------------------------------------------
+    def trace_function(simulation_time, requests, amplitude=0.8, cycles=3):
+        """
+        Keeps the same signature as wave_function(...), but generates deltas based on TRACE_MINUTE_COUNTS.
 
-        absolute_time = [0.0] + list(absolute_time)
-        deltas = np.diff(absolute_time)
+        Notes:
+          - `requests`, `amplitude`, `cycles` are ignored on purpose (kept for signature compatibility).
+          - scale affects counts per bin.
+          - Uses probabilistic rounding so small scales still change totals.
+        """
+        rng_local = np.random.default_rng(42)
 
-        counter = [0]
+        abs_times = []
+        sim_end = float(simulation_time)
+
+        for bin_idx, count in TRACE_MINUTE_COUNTS:
+            scaled = float(count) * float(scale)
+
+            # probabilistic rounding to preserve expected totals
+            base = int(scaled)
+            frac = scaled - base
+            c = base + (1 if rng_local.random() < frac else 0)
+
+            if cap_per_bin is not None:
+                c = min(c, int(cap_per_bin))
+            if c <= 0:
+                continue
+
+            start = float(bin_idx) * BIN_SECONDS
+            end = min(start + BIN_SECONDS, sim_end)
+            if end <= 0.0 or start >= sim_end:
+                continue
+
+            abs_times.extend(rng_local.uniform(start, end, size=c))
+
+        abs_times = np.array(sorted(abs_times), dtype=float)
+
+        print(f"[trace_function] scale={scale} total_requests={abs_times.size}")
+
+        if abs_times.size == 0:
+            def next_delta_empty():
+                return float("inf")
+            return next_delta_empty
+
+        idx = 0
+        prev_t = 0.0
+        n = int(abs_times.size)
 
         def next_delta():
-            counter[0] += 1
-            if counter[0] >= requests:
+            nonlocal idx, prev_t
+            if idx >= n:
                 return float("inf")
-            return deltas[counter[0]]
+            t = float(abs_times[idx])
+            idx += 1
+            d = t - prev_t
+            if d < 0.0:
+                d = 0.0
+            prev_t = t
+            return d
 
         return next_delta
 
+    # -----------------------------------------------------------------------------
+    # Start generating requests
+    # -----------------------------------------------------------------------------
+    start = time.time()
 
-    other_function = wave_function(simulation_time, requests, amplitude=0.1, cycles=4)
-    request_manager4.start_generating_requests(interval, pattern='other', other_function=other_function)
+    request_manager1.start_generating_requests(interval, pattern="uniform")
+    request_manager2.start_generating_requests(interval, pattern="poisson")
+    request_manager3.start_generating_requests(interval, pattern="exponential")
+
+    other_function = trace_function(simulation_time, requests, amplitude=0.1, cycles=4)
+    request_manager4.start_generating_requests(interval, pattern="other", other_function=other_function)
 
     run_with_progress(serverlessSimulator)
     end = time.time()
-
     print(f"Simulation took {end - start:.2f} seconds to run.")
+
+    # -----------------------------------------------------------------------------
+    # Plot ONLY request starts (WORKFLOW_BEGIN), not all events
+    # -----------------------------------------------------------------------------
     plotter = SimulatorHistoryPlotter(history)
-    metrics = plotter.metrics
+    _ = plotter.metrics
 
     df = plotter.to_dataframe()
-    df['workflow_id'] = df[df['event_type'] == EventType.WORKFLOW_BEGIN]["workflow_id"].str.extract(
-        r'([a-zA-Z]+)')
 
-    df['time_bin'] = pd.cut(df['time'], bins=50)
-    event_counts = df.groupby(['time_bin', 'workflow_id'], observed=True).size().reset_index(name='count')
-    event_counts['bin_center'] = event_counts['time_bin'].apply(lambda x: x.left + (x.right - x.left) / 2)
+    df_req = df[df["event_type"] == EventType.WORKFLOW_BEGIN].copy()
+    # assumes workflow_id looks like "uniform123", "poisson45", etc.
+    df_req["workflow"] = df_req["workflow_id"].astype(str).str.extract(r"([a-zA-Z]+)")[0]
 
-    sns.lineplot(data=event_counts, x='bin_center', y='count', hue='workflow_id', marker='o')
+    # use bins in seconds; keep your 50 bins but now it is real request counts
+    df_req["time_bin"] = pd.cut(df_req["time"], bins=50)
+    event_counts = (
+        df_req.groupby(["time_bin", "workflow"], observed=True)
+        .size()
+        .reset_index(name="count")
+    )
+    event_counts["bin_center"] = event_counts["time_bin"].apply(lambda x: x.left + (x.right - x.left) / 2)
 
+    # ensure logs dir exists
+    os.makedirs("logs", exist_ok=True)
+
+    out_csv = "logs/requests_over_time.csv"
+    (
+        event_counts[["bin_center", "workflow", "count"]]
+        .sort_values(["workflow", "bin_center"])
+        .to_csv(out_csv, index=False)
+    )
+    print(f"Wrote CSV: {out_csv}")
+
+    # quick totals per workflow (sanity check for scale visibility)
+    totals = df_req["workflow"].value_counts().to_dict()
+    print("[requests total per workflow]", totals)
+
+    sns.lineplot(data=event_counts, x="bin_center", y="count", hue="workflow", marker="o")
     plt.xlabel("Seconds")
-    plt.ylabel("Requests")
+    plt.ylabel("Requests (workflow starts)")
     plt.title("Requests over time")
     plt.show()
