@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import seaborn as sns
+import os
 from matplotlib import pyplot as plt
 from matplotlib.gridspec import GridSpec
 from pandas.plotting import parallel_coordinates
@@ -30,6 +31,14 @@ class SimulatorHistoryPlotter:
             self._metrics = self.metrics_calculator.calculate_all_metrics()
         return self._metrics
 
+
+    def _write_csv(self, df: pd.DataFrame, filename: str, out_dir: str = "../logs"):
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, filename)
+        df.to_csv(path, index=False)
+        print(f"Wrote CSV: {path}")
+
+
     def reset(self):
         history.reset()
         self.df = None
@@ -52,6 +61,14 @@ class SimulatorHistoryPlotter:
         plt.subplots_adjust(right=0.8)
         plt.tight_layout()
 
+        csv_df = (
+            self.df.groupby(["layer", "event_type"], dropna=False)
+            .size()
+            .reset_index(name="count")
+        )
+        self._write_csv(csv_df, "plot_event_counts_by_layer.csv")
+
+
         plt.show()
 
     def plot_events_over_time(self, layer=None):
@@ -70,6 +87,12 @@ class SimulatorHistoryPlotter:
         sns.move_legend(ax, "upper left", bbox_to_anchor=(1.05, 1.1))
         plt.subplots_adjust(right=0.8)
 
+        csv_df = (
+            plot_df.groupby(["event_type"], dropna=False)
+            .agg(count=("event_type", "size"), t_min=("time", "min"), t_max=("time", "max"))
+            .reset_index()
+        )
+        self._write_csv(csv_df, f"plot_events_over_time{'_' + layer if layer else ''}_agg.csv")
         plt.show()
 
     def plot_events_over_time_by_layer(self, layers=None):
@@ -114,8 +137,14 @@ class SimulatorHistoryPlotter:
                 layer_df = layer_df.copy()
                 layer_df["event_type"] = layer_df["event_type"].astype(str)
 
+                task_complete_df = layer_df[
+                    layer_df["event_type"].str.contains("task_completed")
+                ]
+                if task_complete_df.empty:
+                    print("[plot] no task_completed events → skipping plot")
+                    return
                 sns.histplot(
-                    data=layer_df,
+                    data=task_complete_df,
                     x="time",
                     hue="event_type",
                     multiple="stack",
@@ -132,6 +161,15 @@ class SimulatorHistoryPlotter:
 
         plt.subplots_adjust(right=0.8)
         plt.tight_layout()
+
+        csv_df = (
+            self.df[self.df["layer"].isin(layers)]
+            .groupby(["layer", "event_type"], dropna=False)
+            .size()
+            .reset_index(name="count")
+        )
+        self._write_csv(csv_df, "plot_events_over_time_by_layer_counts.csv")
+
         plt.show()
 
     def plot_cumulative_events(self, layer=None, event_type=None):
@@ -162,6 +200,10 @@ class SimulatorHistoryPlotter:
         # sns.move_legend(ax, "upper left", bbox_to_anchor=(1.05, 1.1))
         # plt.subplots_adjust(right=0.8)
         plt.tight_layout()
+
+        self._write_csv(agg_df[["time", "event_type", "cumulative"]].copy(),
+                        f"plot_cumulative_events{'_' + layer if layer else ''}.csv")
+
         plt.show()
 
     def print_stats(self):
@@ -262,9 +304,16 @@ class SimulatorHistoryPlotter:
             label=f"Best Run (id={best_row["score"]})"
         )
 
+        exclude = {"id", "score", "baseline", "placement_str"}
+        metrics = [k for k in sim_run_data[-1].keys() if k not in exclude]
 
-        metrics = sim_run_data[-1].keys() - {"id"} - {"score"}
-        values = [[d[m] for m in metrics] for d in sim_run_data]
+        # keep only numeric metrics
+        def is_num(v):
+            return isinstance(v, (int, float, np.number)) and np.isfinite(v)
+
+        metrics = [k for k in metrics if is_num(sim_run_data[-1].get(k, np.nan))]
+
+        values = [[float(d.get(m, 0.0)) for m in metrics] for d in sim_run_data]
 
         angles = np.linspace(0, 2 * np.pi, len(metrics), endpoint=False)
         angles = np.concatenate([angles, [angles[0]]])  # close loop
@@ -295,8 +344,15 @@ class SimulatorHistoryPlotter:
             label=f"Best Run (id={best_row["score"]})"
         )
 
+        if optimization_history is not None:
+            hist_df = pd.DataFrame({
+                "iteration": list(range(len(optimization_history))),
+                "target": [r["target"] for r in optimization_history],
+            })
+            self._write_csv(hist_df, "plot_bayesian_optimization_history.csv")
 
-
+        if sim_run_data is not None:
+            self._write_csv(pd.DataFrame(sim_run_data), "plot_bayesian_optimization_sim_run_data.csv")
         plt.show()
 
 
@@ -330,6 +386,16 @@ class SimulatorHistoryPlotter:
 
 
         plt.tight_layout()
+
+        csv_df = pd.DataFrame({
+            "cost": costs,
+            "workflow_completion_time": workflow_completion_time,
+            "dropped_workflows_ratio": dropped_workflows_ratio,
+            "score": scores,
+        })
+        self._write_csv(csv_df, "plot_pareto_plots_points.csv")
+        self._write_csv(pareto_front.reset_index(drop=True), "plot_pareto_plots_front.csv")
+
         plt.show()
 
     def plot_user_relevant_events(self, user_relevant_events=None):
@@ -360,6 +426,10 @@ class SimulatorHistoryPlotter:
             #axes[i].legend(bbox_to_anchor=(1.05, 1), loc="upper left)
 
         plt.tight_layout()
+
+        csv_df = df_filtered.copy()
+        self._write_csv(csv_df, "plot_user_relevant_events.csv")
+
         plt.show()
 
     def plot_metrics_dashboard(self):
@@ -572,6 +642,14 @@ class SimulatorHistoryPlotter:
         axes[15].axis("off")
 
         plt.tight_layout()
+
+        self._write_csv(layer_metrics.reset_index(drop=True), "metrics_dashboard_layer_metrics.csv")
+        self._write_csv(cost_df.reset_index(drop=True), "metrics_dashboard_costs_by_layer.csv")
+        self._write_csv(total_costs_df.reset_index(drop=True), "metrics_dashboard_total_costs.csv")
+        self._write_csv(efficiency_df.reset_index(drop=True), "metrics_dashboard_efficiency.csv")
+        self._write_csv(performance_df.reset_index(drop=True), "metrics_dashboard_performance.csv")
+        self._write_csv(success_df.reset_index(drop=True), "metrics_dashboard_success_rate.csv")
+        self._write_csv(instance_time_usage_agg_df.reset_index(drop=True), "metrics_dashboard_instance_time_usage.csv")
         plt.show()
 
     def plot_latency_metrics(self):
@@ -627,5 +705,10 @@ class SimulatorHistoryPlotter:
         plt.xlabel("Time")
         plt.ylabel("Duration (s)")
         plt.tight_layout()
+
+        self._write_csv(workflow_completed.copy(), "latency_metrics_workflow_completed.csv")
+        self._write_csv(dropped_workflows.copy(), "latency_metrics_dropped_workflows.csv")
+        self._write_csv(task_latencies.copy(), "latency_metrics_task_latencies.csv")
+        self._write_csv(task_retries.copy(), "latency_metrics_task_retries.csv")
         plt.show()
 
