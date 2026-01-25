@@ -32,7 +32,7 @@ class SimulatorHistoryPlotter:
         return self._metrics
 
 
-    def _write_csv(self, df: pd.DataFrame, filename: str, out_dir: str = "../logs"):
+    def _write_csv(self, df: pd.DataFrame, filename: str, out_dir: str = "logs"):
         os.makedirs(out_dir, exist_ok=True)
         path = os.path.join(out_dir, filename)
         df.to_csv(path, index=False)

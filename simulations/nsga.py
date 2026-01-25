@@ -26,20 +26,21 @@ from framework.Task import Task
 # -----------------------------------------------------------------------------
 # Config
 # -----------------------------------------------------------------------------
-TRACE_PATH = "../data/trace_minute_counts.csv"
+TRACE_PATH = "data/trace_minute_counts.csv"
 TRACE_BIN_SECONDS = 60.0
-TRACE_SCALE = 0.1
+#TRACE_SCALE = 0.1
+TRACE_SCALE = 1
 TRACE_SEED = 42
 TRACE_TIME_COL = "bin"
 TRACE_COUNT_COL = "count"
 
-MAX_EVALS = 10_000          # set None for "no limit" (use n_gen directly)
-POP_SIZE = 100          # 90 orig value keep small for quick tests
+MAX_EVALS = 2          # set None for "no limit" (use n_gen directly)
+POP_SIZE = 2          # 90 orig value keep small for quick tests
 N_GEN_DEFAULT = 111    # used only if MAX_EVALS is None
 
 DEBUG_TRACE = True
 
-LOG_DIR = "../logs"
+LOG_DIR = "logs"
 os.makedirs(LOG_DIR, exist_ok=True)
 
 # -----------------------------------------------------------------------------
@@ -100,6 +101,9 @@ def write_per_workflow_summary_csv(plotter: SimulatorHistoryPlotter, out_csv: st
 
     # 2) Transfer per workflow
     transfer_df = df[df["event_type"] == EventType.WORKFLOW_START_TRANSFER_DATA].copy()
+    print("TRANSFER columns:", list(transfer_df.columns))
+    print(transfer_df.head(3))
+
     transfer_mb_col = None
     for c in ["data_mb", "mb", "size_mb", "transfer_mb"]:
         if c in transfer_df.columns:
@@ -219,22 +223,38 @@ def validate_trace_stream(
     started = df[df["event_type"] == EventType.TASK_STARTED].copy()
     done = df[df["event_type"] == EventType.TASK_COMPLETED].copy()
 
-    need_cols = {"workflow_id", "task_id", "time", "layer"}
-    has_cols = need_cols.issubset(set(started.columns)) and need_cols.issubset(set(done.columns))
-
     layer_cpu_cost = {"edge_device": 0.000018, "satellite": 0.0339, "cloud": 0.000018}
-    if has_cols and len(started) and len(done):
-        started = started[list(need_cols)].rename(columns={"time": "t_start", "layer": "layer_start"})
-        done = done[list(need_cols)].rename(columns={"time": "t_end", "layer": "layer_end"})
-        tt = started.merge(done, on=["workflow_id", "task_id"], how="inner")
+
+    # pick a task identifier that actually exists in your dataframe
+    task_key = (
+        "task_id" if "task_id" in df.columns
+        else ("task_name" if "task_name" in df.columns
+              else ("task" if "task" in df.columns else None))
+    )
+
+    if task_key is not None and len(started) and len(done):
+        started2 = df[df["event_type"] == EventType.TASK_STARTED][["workflow_id", task_key, "time", "layer"]].rename(
+            columns={"time": "t_start", "layer": "layer_start"}
+        )
+        done2 = df[df["event_type"] == EventType.TASK_COMPLETED][["workflow_id", task_key, "time", "layer"]].rename(
+            columns={"time": "t_end", "layer": "layer_end"}
+        )
+
+        tt = started2.merge(done2, on=["workflow_id", task_key], how="inner")
         tt["exec_time"] = (tt["t_end"] - tt["t_start"]).clip(lower=0)
         tt["cpu_cost_per_sec"] = tt["layer_start"].map(layer_cpu_cost).fillna(0.0)
         tt["cost"] = tt["exec_time"] * tt["cpu_cost_per_sec"]
+
         wf_cost = tt.groupby("workflow_id")["cost"].sum().rename("cost").reset_index()
     else:
         wf_cost = pd.DataFrame(columns=["workflow_id", "cost"])
 
-    cost = wf_begin[["workflow_id", "begin_minute"]].merge(wf_cost, on="workflow_id", how="left").fillna({"cost": 0.0})
+    cost = (
+        wf_begin[["workflow_id", "begin_minute"]]
+        .merge(wf_cost, on="workflow_id", how="left")
+        .fillna({"cost": 0.0})
+    )
+
     cost_bin = (
         cost.groupby("begin_minute")["cost"]
         .agg(cost_mean="mean", cost_sum="sum", cost_p95=lambda s: s.quantile(0.95))
@@ -360,7 +380,7 @@ def build_simulator(
             name="edge_device",
             idle_timeout=0,
             max_instances=float("inf"),
-            compute_time_multiplier=1,
+            compute_time_multiplier=1.5,
             cold_start_time=0,
             layer_transfer_to_info={"satellite": {"bandwidth": 300, "base_latency": 0.05}},
             memory_gb=4,
@@ -378,7 +398,7 @@ def build_simulator(
             name="satellite",
             idle_timeout=1,
             max_instances=sat_max,
-            compute_time_multiplier=1,
+            compute_time_multiplier=1.5,
             cold_start_time=1,
             layer_transfer_to_info={
                 "satellite": {"bandwidth": 100000, "base_latency": 0.04},
@@ -499,7 +519,7 @@ def run_simulation_once(
     edge_server_max: int,
     task_placement_combination: int,
     tag: str,
-    debug_trace: bool = False,
+    debug_trace: bool = True,
     store_run: bool = True,
 ) -> dict:
     """
@@ -514,8 +534,8 @@ def run_simulation_once(
         simulation_time=simulation_time,
         sat_idle=sat_idle,
         edge_server_idle=edge_server_idle,
-        sat_max=max(1, int(round(sat_max))),
-        edge_server_max=max(1, int(round(edge_server_max))),
+        sat_max=max(sat_max, int(round(sat_max))),
+        edge_server_max=max(edge_server_max, int(round(edge_server_max))),
     )
 
     tasks, placement_str = build_workflow_tasks(sim, task_placement_combination)
@@ -531,7 +551,8 @@ def run_simulation_once(
         ),
     )
 
-    total_requests = 200
+    #total_requests = 200
+    total_requests = int(pd.read_csv(TRACE_PATH)["count"].sum() * TRACE_SCALE)
     interval = simulation_time / total_requests
 
     request_manager.start_generating_requests(
@@ -570,7 +591,23 @@ def run_simulation_once(
     total_cost = float(metrics.total_instance_based_cost)
     drop_rate = float(metrics.workflow.drop_rate)
     cold_start_ratio = float(metrics.instance.cold_start_ratio)
-    avg_completion = float(metrics.workflow.average_completion_time)
+    #avg_completion = float(metrics.workflow.average_completion_time)
+
+    df = plotter.to_dataframe()
+
+    wf_begin = (
+        df[df["event_type"] == EventType.WORKFLOW_BEGIN][["workflow_id", "time"]]
+        .drop_duplicates(subset=["workflow_id"])
+        .set_index("workflow_id")["time"]
+    )
+    wf_end = (
+        df[df["event_type"] == EventType.WORKFLOW_COMPLETED][["workflow_id", "time"]]
+        .drop_duplicates(subset=["workflow_id"])
+        .set_index("workflow_id")["time"]
+    )
+
+    wf_lat = (wf_end - wf_begin).dropna()
+    avg_completion = float(wf_lat.mean()) if len(wf_lat) else 0.0
 
     # store normalization only for NSGA runs
     norm_cost = normalize("total_cost", total_cost) if tag.startswith("nsga") else (total_cost / normalize_baseline.get("total_cost", total_cost) if normalize_baseline.get("total_cost", 0) else 0.0)
@@ -628,7 +665,7 @@ class SimulatorProblem(ElementwiseProblem):
             edge_server_max=int(round(edge_server_max)),
             task_placement_combination=int(round(placement_comb)),
             tag="nsga_eval",
-            debug_trace=False,
+            debug_trace=True,
             store_run=True,
         )
 
@@ -708,7 +745,7 @@ for b in baseline_picks:
         edge_server_max=BASE_EDGE_MAX,
         task_placement_combination=b.task_placement_combination,
         tag=b.name,
-        debug_trace=False,
+        debug_trace=True,
         store_run=True,
     )
 
@@ -753,7 +790,7 @@ F_all = np.array(res.F)
 def export_and_plot_hv_convergence(
     res,
     F_all,
-    out_csv_path: str = "../logs/nsga_hv_convergence.csv",
+    out_csv_path: str = "logs/nsga_hv_convergence.csv",
     title: str = "Convergence",
     ref_point=None,
     use_monotonic: bool = False,
@@ -866,4 +903,4 @@ def export_and_plot_hv_convergence(
 
     return df
 
-export_and_plot_hv_convergence(res, F_all, out_csv_path="../logs/nsga_hv_convergence.csv")
+export_and_plot_hv_convergence(res, F_all, out_csv_path="logs/nsga_hv_convergence.csv")
